@@ -180,3 +180,23 @@ def test_changed_lines_content_that_looks_like_a_header(tmp_path: Path) -> None:
     app.write_text("\n".join(lines) + "\n")
     ws.stage_all()
     assert ws.changed_lines(base) == {"src/main/java/com/example/App.java": {2, 7}}
+
+
+def test_diff_text_against_base(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "README.md").write_text("# changed\n")
+    (ws.root / "NEW.md").write_text("new file\n")
+    ws.stage_all()
+    ws.commit_checkpoint("c")
+    text, truncated = ws.diff_text(base, max_chars=100_000)
+    assert "+# changed" in text and "+new file" in text and "NEW.md" in text
+    assert truncated is False
+
+
+def test_diff_text_truncates(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "BIG.md").write_text("x" * 1000 + "\n")
+    ws.stage_all()
+    ws.commit_checkpoint("c")
+    text, truncated = ws.diff_text(base, max_chars=100)
+    assert len(text) <= 100 and truncated is True

@@ -105,6 +105,9 @@ class FakeWorkspace:
     def changed_lines(self, base: str) -> dict[str, set[int]]:
         return {}
 
+    def diff_text(self, base: str, *, max_chars: int) -> tuple[str, bool]:
+        return "", False
+
     def untracked_or_ignored(self) -> list[str]:
         return []
 

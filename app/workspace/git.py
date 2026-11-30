@@ -185,6 +185,11 @@ class GitWorkspace:
                 current.update(range(start, start + count))
         return {path: lines for path, lines in result.items() if lines}
 
+    def diff_text(self, base: str, *, max_chars: int) -> tuple[str, bool]:
+        out = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", base, "HEAD")
+        text = out.decode("utf-8", "replace")
+        return (text, False) if len(text) <= max_chars else (text[:max_chars], True)
+
     def untracked_or_ignored(self) -> list[str]:
         """Files on disk that `add -A` did not stage: untracked, ignored or excluded."""
         out = self._git("status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all")
