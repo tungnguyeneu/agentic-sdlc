@@ -146,6 +146,9 @@ uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload
 Open `http://127.0.0.1:8100`. Port 8100 avoids 8000, which other local tools often use. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
 approve runs.
 
+Worker workspaces (clones) live in `~/.cache/agentic-sdlc/runs/<run id>/` (`SDLC_WORK_DIR` to change) and are kept
+after the run for inspection.
+
 Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
 `uv run python -m app.worker.main --run-id <id>`.
 

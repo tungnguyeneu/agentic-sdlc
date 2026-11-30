@@ -261,7 +261,7 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
 ## 11. Workspace, checkpoints, pauses
 - V1: one repository per run in `/workspace`. Worker code (never the agent) runs git for checkpoints and pushes,
   always with `-c core.hooksPath=/dev/null`.
-- **Start:** worker code clones the target branch and creates the run branch `agent/<work-item>-<run>`.
+- **Start:** worker code clones the target branch and creates the run branch `agent/wi-<work_item_id>` (one per work item, shared by its jobs and its PR, §7).
 - **After each stage:** worker code makes a local checkpoint commit and records its SHA via the API.
   The path allowlist / protected-files gate runs on `git diff <last checkpoint>..HEAD`. If the agent rewrote history
   (the last checkpoint is no longer an ancestor of `HEAD`), the stage fails and restarts from the checkpoint.
@@ -400,6 +400,9 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - Deep Agents is the planned second engine for a bake-off; the primary may change based on its results.
 - Angular UI instead of React.
 - Own state machine on Postgres (LangGraph optional, not required).
+- 2026-11-30 (M2): run branch `agent/wi-<work_item_id>`, one per work item. Generic always-protected files (`.gitmodules`,
+  `.gitattributes`, CI files, `.sdlc/config.yaml`) live in core; stack packs add their own. Worker git ignores global and
+  system config and disables hooks and fsmonitor. The pipeline does not push until the pre-PR approval exists (M6).
 - 2026-11-30 (M1): transition table in `app/core/states.py` (`RUNNING → DONE` allowed for runs without a PR); a lost
   heartbeat and a control plane restart both mark active runs `INTERRUPTED`; a restart of a run is a new run of the
   same job; the worker ends a run with an explicit `finish` call.
