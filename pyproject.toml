@@ -42,3 +42,7 @@ files = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["postgres: needs SDLC_TEST_DATABASE_URL"]
+filterwarnings = [
+    # Starlette TestClient asks for httpx2; httpx stays until a dependency change is agreed.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
