@@ -29,6 +29,17 @@ _COMMANDS: dict[str, tuple[str, ...]] = {
 
 READ_ONLY_GIT: tuple[tuple[str, ...], ...] = (("git", "status"), ("git", "diff"), ("git", "log"), ("git", "show"))
 
+_FORMATTERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "spotless": {"gradle": ("spotlessApply",), "maven": ("spotless:apply",)},
+}
+
+RED_FAILURE_TYPES = (
+    "java.lang.AssertionError",
+    "org.opentest4j.AssertionFailedError",
+    "org.opentest4j.MultipleFailuresError",
+    "java.lang.UnsupportedOperationException",
+)
+
 _GATES: dict[str, dict[GateName, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     "gradle": {
         "build": (("test",), ("build/test-results/test/*.xml",)),
@@ -59,6 +70,18 @@ class JavaPack:
     def source_roots(self) -> tuple[str, ...]:
         return ("src/main/java",)
 
+    @property
+    def red_failure_types(self) -> tuple[str, ...]:
+        return RED_FAILURE_TYPES
+
+    @property
+    def stub_body(self) -> str:
+        return 'throw new UnsupportedOperationException("not implemented");'
+
+    @property
+    def dependency_files(self) -> tuple[str, ...]:
+        return ("build.gradle", "build.gradle.kts", "pom.xml")
+
     def detect(self, root: Path) -> str | None:
         if (root / "build.gradle").is_file() or (root / "build.gradle.kts").is_file():
             return "gradle"
@@ -87,6 +110,12 @@ class JavaPack:
 
     def agent_commands(self, build_tool: str) -> tuple[tuple[str, ...], ...]:
         return ((f"./{self.wrapper(build_tool)}",), *READ_ONLY_GIT)
+
+    def formatter(self, build_tool: str, name: str) -> tuple[str, ...]:
+        self._check(build_tool)
+        if name not in _FORMATTERS:
+            raise ValueError(f"unknown formatter for the java pack: {name}")
+        return _COMMANDS[build_tool] + _FORMATTERS[name][build_tool]
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:
         self._check(build_tool)

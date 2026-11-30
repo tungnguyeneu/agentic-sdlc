@@ -25,12 +25,25 @@ def _ctx(tmp_path: Path, stage: Stage, *, attempt: int = 1, feedback: str | None
     )
 
 
-def _deps(runner: FakeRunner, red: GateResult | None = None) -> AgentStageDeps:
+class FakeRedGate:
+    def __init__(self, *results: GateResult) -> None:
+        self.results = list(results) or [GateResult(gate="red", passed=True, summary="red: ok")]
+        self.events: list[str] = []
+
+    def prepare(self, ctx: StageContext) -> None:
+        self.events.append("prepare")
+
+    def check(self, ctx: StageContext) -> GateResult:
+        self.events.append("check")
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
+
+
+def _deps(runner: FakeRunner, red: FakeRedGate | None = None) -> AgentStageDeps:
     return AgentStageDeps(
         runner_factory=lambda ctx, prefix: runner,
         pack=JavaPack(),
         build_tool=lambda ctx: "gradle",
-        red_gate=lambda ctx: red or GateResult(gate="red", passed=True, summary="red: ok"),
+        red_gate=red or FakeRedGate(),
     )
 
 
@@ -100,3 +113,32 @@ def test_plan_profile_bound_to_pack(tmp_path: Path) -> None:
     assert profile.role == "planner"
     assert profile.writable == JavaPack().allowlist(Stage.PLAN)
     assert profile.protected == JavaPack().protected(Stage.PLAN)
+
+
+def test_tests_stage_runs_red_gate_and_retries(tmp_path: Path) -> None:
+    failed = GateResult(gate="red", passed=False, summary="red: no new tests", feedback_md="## Red tests\n\nx\n")
+    red = FakeRedGate(failed)
+    order: list[str] = []
+    runner = FakeRunner(script=lambda workdir: order.append("agent"))
+    ctx = _ctx(tmp_path, Stage.TESTS)
+    _write_plan(VALID)(ctx.workspace.root)  # type: ignore[operator]
+    outcome = make_agent_handlers(_deps(runner, red))[Stage.TESTS](ctx)
+    assert isinstance(outcome, StageOutcome)
+    assert outcome.gate is failed and not outcome.report.passed
+    assert outcome.report.summary == "red: no new tests" and outcome.report.input_tokens == 100
+    assert red.events == ["prepare", "check"]
+    profile, prompt = runner.calls[0]
+    assert profile.role == "test_writer"
+    assert profile.writable == JavaPack().allowlist(Stage.TESTS)
+    assert profile.commands[0] == ("./gradlew",)
+    assert '"Farewell"' in prompt
+    assert JavaPack().stub_body in prompt
+    assert "./gradlew --no-daemon --console=plain test" in prompt
+
+
+def test_tests_stage_agent_failure_skips_red_check(tmp_path: Path) -> None:
+    red = FakeRedGate()
+    result = AgentResult("stuck", "", AgentUsage())
+    outcome = make_agent_handlers(_deps(FakeRunner(result=result), red))[Stage.TESTS](_ctx(tmp_path, Stage.TESTS))
+    assert isinstance(outcome, StageReport) and outcome.summary == "agent stopped: stuck"
+    assert red.events == ["prepare"]

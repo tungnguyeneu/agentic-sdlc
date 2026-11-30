@@ -99,3 +99,19 @@ def test_java_pack_agent_commands() -> None:
     assert pack.agent_commands("maven")[0] == ("./mvnw",)
     assert ("git", "diff") in pack.agent_commands("gradle")
     assert ("git", "push") not in pack.agent_commands("gradle")
+
+
+def test_java_pack_red_and_formatter_settings() -> None:
+    import pytest
+
+    from app.stacks.java import JavaPack
+
+    pack = JavaPack()
+    assert "java.lang.UnsupportedOperationException" in pack.red_failure_types
+    assert "org.opentest4j.AssertionFailedError" in pack.red_failure_types
+    assert pack.stub_body == 'throw new UnsupportedOperationException("not implemented");'
+    assert pack.dependency_files == ("build.gradle", "build.gradle.kts", "pom.xml")
+    assert pack.formatter("maven", "spotless") == ("./mvnw", "-B", "-ntp", "spotless:apply")
+    assert pack.formatter("gradle", "spotless") == ("./gradlew", "--no-daemon", "--console=plain", "spotlessApply")
+    with pytest.raises(ValueError):
+        pack.formatter("gradle", "prettier")

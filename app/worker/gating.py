@@ -10,6 +10,7 @@ from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, run_build_gate, run_coverage_gate, run_style_gate
 from app.gates.process import build_env
+from app.gates.red import red_baseline, run_red_gate
 from app.stacks.base import GateName, StackPack
 from app.worker.pipeline import GateRunner, StageContext
 from app.worker.workspaces import repo_cache_dir
@@ -21,26 +22,66 @@ _GATES: dict[Stage, tuple[GateName, Callable[[GateContext], GateResult]]] = {
 }
 
 
+def resolve_build_tool(pack: StackPack, ctx: StageContext) -> str:
+    build_tool = ctx.job.build_tool or ctx.repo_config.build_tool or pack.detect(ctx.workspace.root)
+    if build_tool is None:
+        raise ValueError(f"no build tool detected for stack {pack.name}")
+    return build_tool
+
+
+def command_env(pack: StackPack, ctx: StageContext, *, work_dir: Path, java_home: Path | None) -> dict[str, str]:
+    """The scrubbed build environment with this repository's own cache (gates, agent commands, formatter)."""
+    cache = repo_cache_dir(work_dir, ctx.job.repository_url)
+    extra = pack.env(resolve_build_tool(pack, ctx), cache)
+    return build_env(home=ctx.workspace.state_dir, java_home=java_home, extra=extra)
+
+
+def _gate_context(
+    pack: StackPack, ctx: StageContext, name: GateName, *, work_dir: Path, java_home: Path | None
+) -> GateContext:
+    build_tool = resolve_build_tool(pack, ctx)
+    return GateContext(
+        workspace=ctx.workspace,
+        state_dir=ctx.workspace.state_dir,
+        base_sha=ctx.base_sha,
+        env=command_env(pack, ctx, work_dir=work_dir, java_home=java_home),
+        spec=pack.gate(name, build_tool),
+        wrapper=pack.wrapper(build_tool),
+        source_roots=pack.source_roots,
+        threshold=ctx.repo_config.coverage.threshold,
+        attempt=ctx.attempt,
+    )
+
+
 def make_gate_runner(pack: StackPack, *, work_dir: Path, java_home: Path | None) -> GateRunner:
     def run(stage: Stage, ctx: StageContext) -> GateResult:
         if stage not in _GATES:
             return GateResult(gate=stage.value, passed=True, summary=f"{stage}: not checked until M5")
         name, gate_fn = _GATES[stage]
-        build_tool = ctx.job.build_tool or ctx.repo_config.build_tool or pack.detect(ctx.workspace.root)
-        if build_tool is None:
-            raise ValueError(f"no build tool detected for stack {pack.name}")
-        cache = repo_cache_dir(work_dir, ctx.job.repository_url)
-        gate_ctx = GateContext(
-            workspace=ctx.workspace,
-            state_dir=ctx.workspace.state_dir,
-            base_sha=ctx.base_sha,
-            env=build_env(home=ctx.workspace.state_dir, java_home=java_home, extra=pack.env(build_tool, cache)),
-            spec=pack.gate(name, build_tool),
-            wrapper=pack.wrapper(build_tool),
-            source_roots=pack.source_roots,
-            threshold=ctx.repo_config.coverage.threshold,
-            attempt=ctx.attempt,
-        )
-        return gate_fn(gate_ctx)
+        return gate_fn(_gate_context(pack, ctx, name, work_dir=work_dir, java_home=java_home))
 
     return run
+
+
+class PackRedGate:
+    """The red gate on the pack's build command; the baseline is cached per checkpoint SHA in the state dir."""
+
+    def __init__(self, pack: StackPack, *, work_dir: Path, java_home: Path | None) -> None:
+        self._pack = pack
+        self._work_dir = work_dir
+        self._java_home = java_home
+
+    def _context(self, ctx: StageContext) -> GateContext:
+        return _gate_context(self._pack, ctx, "build", work_dir=self._work_dir, java_home=self._java_home)
+
+    def prepare(self, ctx: StageContext) -> None:
+        red_baseline(self._context(ctx), ctx.workspace.head())
+
+    def check(self, ctx: StageContext) -> GateResult:
+        gate_ctx = self._context(ctx)
+        baseline = red_baseline(gate_ctx, ctx.workspace.head())
+        return run_red_gate(gate_ctx, baseline, self._pack.red_failure_types)
+
+
+def make_red_gate(pack: StackPack, *, work_dir: Path, java_home: Path | None) -> PackRedGate:
+    return PackRedGate(pack, work_dir=work_dir, java_home=java_home)

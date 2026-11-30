@@ -94,7 +94,7 @@ def _fail(gate: str, summary: str, title: str, body: str, refs: Sequence[str] = 
 Verdict = Callable[[GateContext, CommandResult, list[Path], tuple[str, ...]], GateResult]
 
 
-def _run(gate: str, title: str, ctx: GateContext, verdict: Verdict) -> GateResult:
+def run_gate_command(gate: str, title: str, ctx: GateContext, verdict: Verdict) -> GateResult:
     """Shared steps: wrapper check, stale-report removal, the command, report collection."""
     if not (ctx.workspace.root / ctx.wrapper).is_file():
         summary = f"build wrapper missing: {ctx.wrapper}"
@@ -201,12 +201,12 @@ def _coverage_verdict(
 
 
 def run_build_gate(ctx: GateContext) -> GateResult:
-    return _run("build", "Build and tests", ctx, _build_verdict)
+    return run_gate_command("build", "Build and tests", ctx, _build_verdict)
 
 
 def run_style_gate(ctx: GateContext) -> GateResult:
-    return _run("style", "Style (Checkstyle)", ctx, _style_verdict)
+    return run_gate_command("style", "Style (Checkstyle)", ctx, _style_verdict)
 
 
 def run_coverage_gate(ctx: GateContext) -> GateResult:
-    return _run("coverage", "Coverage", ctx, _coverage_verdict)
+    return run_gate_command("coverage", "Coverage", ctx, _coverage_verdict)

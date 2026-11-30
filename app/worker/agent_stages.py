@@ -7,7 +7,7 @@ by code from the job, the plan file and the feedback; the agent never decides wh
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 from app.agents.base import AgentEvent, AgentResult, AgentRunner
 from app.agents.plan import PlanDoc
@@ -23,12 +23,22 @@ from app.worker.pipeline import StageContext, StageHandler, StageOutcome
 RunnerFactory = Callable[[StageContext, str], AgentRunner]
 
 
+class RedGate(Protocol):
+    def prepare(self, ctx: StageContext) -> None:
+        """Record the baseline test outcomes on the current checkpoint, before the test writer runs."""
+        ...
+
+    def check(self, ctx: StageContext) -> GateResult:
+        """Run the tests again and judge the new ones against the baseline."""
+        ...
+
+
 @dataclass(frozen=True)
 class AgentStageDeps:
     runner_factory: RunnerFactory  # (context, log prefix such as "plan-1") -> runner
     pack: StackPack
     build_tool: Callable[[StageContext], str]
-    red_gate: Callable[[StageContext], GateResult]
+    red_gate: RedGate
     formatter: Callable[[StageContext, str], CommandResult] | None = None
 
 
@@ -94,5 +104,35 @@ def _plan_stage(deps: AgentStageDeps) -> StageHandler:
     return handle
 
 
+def _plan_text(ctx: StageContext) -> str:
+    path = ctx.workspace.root / PLAN_PATH
+    return path.read_text() if path.is_file() and not path.is_symlink() else "(no plan file)"
+
+
+def tests_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
+    build = " ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv)
+    return (
+        f"# Request\n\n{ctx.job.request_text}\n\n"
+        f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
+        f"# Stub body\n\n`{deps.pack.stub_body}`\n\n"
+        f"# Build command\n\n`{build}`\n"
+        f"{_feedback_section(ctx)}"
+    )
+
+
+def _tests_stage(deps: AgentStageDeps) -> StageHandler:
+    def handle(ctx: StageContext) -> StageReport | StageOutcome:
+        deps.red_gate.prepare(ctx)
+        result, report = _run_agent(ctx, deps, "test_writer", tests_prompt(ctx, deps))
+        if not report.passed:
+            return report
+        gate = deps.red_gate.check(ctx)
+        return StageOutcome(
+            StageReport(stage=ctx.stage, passed=gate.passed, summary=gate.summary, **_usage(result)), gate
+        )
+
+    return handle
+
+
 def make_agent_handlers(deps: AgentStageDeps) -> dict[Stage, StageHandler]:
-    return {Stage.PLAN: _plan_stage(deps)}
+    return {Stage.PLAN: _plan_stage(deps), Stage.TESTS: _tests_stage(deps)}

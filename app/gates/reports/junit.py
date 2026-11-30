@@ -16,6 +16,7 @@ class FailedTest:
     name: str
     kind: str  # "failure" or "error"
     message: str
+    type: str = ""  # the exception class, from the `type` attribute (red gate)
 
 
 @dataclass(frozen=True)
@@ -64,5 +65,24 @@ def parse_junit(paths: Sequence[Path]) -> TestSummary:
                             failures += 1
                         else:
                             errors += 1
-                        failed.append(FailedTest(classname, name, kind, _message(node)))
+                        failed.append(FailedTest(classname, name, kind, _message(node), node.get("type", "")))
     return TestSummary(tests, failures, errors, skipped, tuple(failed))
+
+
+def test_outcomes(paths: Sequence[Path]) -> dict[str, str]:
+    """`classname.name` -> "passed", "failed" (failure or error) or "skipped", for every test case."""
+    outcomes: dict[str, str] = {}
+    for path in paths:
+        for suite in _suites(parse_xml(path)):
+            for case in suite.findall("testcase"):
+                key = f"{case.get('classname', '')}.{case.get('name', '')}"
+                if case.find("failure") is not None or case.find("error") is not None:
+                    outcomes[key] = "failed"
+                elif case.find("skipped") is not None:
+                    outcomes[key] = "skipped"
+                else:
+                    outcomes.setdefault(key, "passed")
+    return outcomes
+
+
+test_outcomes.__test__ = False  # type: ignore[attr-defined]  # not a pytest test

@@ -26,6 +26,21 @@ class StackPack(Protocol):
     @property
     def source_roots(self) -> tuple[str, ...]: ...
 
+    @property
+    def red_failure_types(self) -> tuple[str, ...]:
+        """Exception types a new test may fail with before implementation (assertions, the stub's exception)."""
+        ...
+
+    @property
+    def stub_body(self) -> str:
+        """The body of a not-yet-implemented method (the not-implemented convention, architecture §3.1)."""
+        ...
+
+    @property
+    def dependency_files(self) -> tuple[str, ...]:
+        """Build files whose changes are flagged for the pre-PR approval."""
+        ...
+
     def detect(self, root: Path) -> str | None:
         """The build tool used by the repository at `root`, or None."""
         ...
@@ -42,6 +57,10 @@ class StackPack(Protocol):
 
     def agent_commands(self, build_tool: str) -> tuple[tuple[str, ...], ...]:
         """Command prefixes an agent's `run_command` may start with (the build wrapper, read-only git)."""
+        ...
+
+    def formatter(self, build_tool: str, name: str) -> tuple[str, ...]:
+        """The argv of the configured formatter (e.g. spotless); ValueError for an unknown one."""
         ...
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:

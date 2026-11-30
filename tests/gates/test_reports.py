@@ -19,10 +19,18 @@ def test_junit_failure_and_error() -> None:
     summary = parse_junit([FIXTURES / "junit" / "failing.xml", FIXTURES / "junit" / "error.xml"])
     assert (summary.tests, summary.failures, summary.errors) == (3, 1, 1)
     assert summary.failed[0] == FailedTest(
-        "com.example.GreetingServiceTest", "greets", "failure", "expected: <Hello, Bob!> but was: <Hi, Bob!>"
+        "com.example.GreetingServiceTest",
+        "greets",
+        "failure",
+        "expected: <Hello, Bob!> but was: <Hi, Bob!>",
+        "org.opentest4j.AssertionFailedError",
     )
     assert summary.failed[1] == FailedTest(
-        "com.example.GreetingControllerTest", "returnsGreeting", "error", "Failed to load ApplicationContext"
+        "com.example.GreetingControllerTest",
+        "returnsGreeting",
+        "error",
+        "Failed to load ApplicationContext",
+        "java.lang.IllegalStateException",
     )
 
 
