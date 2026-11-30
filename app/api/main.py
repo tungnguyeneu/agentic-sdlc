@@ -10,7 +10,7 @@ from app.api.routes import repositories, runs
 from app.core.settings import Settings, get_settings
 from app.db.session import make_engine, make_session_factory
 from app.launcher.dispatcher import Dispatcher
-from app.launcher.inprocess import InProcessLauncher
+from app.launcher.inprocess import InProcessLauncher, default_worker_fn
 
 
 def create_app(settings: Settings | None = None, session_factory: sessionmaker[Session] | None = None) -> FastAPI:
@@ -23,7 +23,9 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
         if not settings.dispatcher_enabled:
             yield
             return
-        launcher = InProcessLauncher(factory, max_parallel=settings.max_parallel_runs)
+        launcher = InProcessLauncher(
+            factory, max_parallel=settings.max_parallel_runs, worker_fn=default_worker_fn(settings)
+        )
         dispatcher = Dispatcher(
             factory,
             launcher,

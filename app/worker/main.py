@@ -10,7 +10,7 @@ import logging
 from app.core.settings import get_settings
 from app.core.states import RunStatus
 from app.db.session import make_engine, make_session_factory
-from app.launcher.inprocess import run_inline
+from app.launcher.inprocess import default_worker_fn, run_inline
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,9 +18,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", type=int, required=True)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    engine = make_engine(get_settings().database_url)
+    settings = get_settings()
+    engine = make_engine(settings.database_url)
     try:
-        status = run_inline(args.run_id, make_session_factory(engine))
+        status = run_inline(args.run_id, make_session_factory(engine), default_worker_fn(settings))
     finally:
         engine.dispose()
     print(f"run {args.run_id}: {status}")

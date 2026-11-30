@@ -1,6 +1,7 @@
 """Application settings from SDLC_* environment variables and the .env file."""
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -14,6 +15,9 @@ class Settings(BaseSettings):
     dispatch_interval_s: float = 1.0
     max_parallel_runs: int = 2
     heartbeat_timeout_s: int = 300
+    work_dir: Path = Path.home() / ".cache" / "agentic-sdlc"
+    git_author_name: str = "sdlc-bot"
+    git_author_email: str = "sdlc-bot@localhost"
 
 
 @lru_cache

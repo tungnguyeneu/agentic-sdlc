@@ -1,0 +1,23 @@
+"""Workspace factories for the worker (in-process dev layout)."""
+
+from pathlib import Path
+
+from app.worker.client import JobSpec
+from app.worker.pipeline import WorkspaceFactory
+from app.workspace.base import Workspace
+from app.workspace.git import GitWorkspace
+
+
+def local_workspace_factory(work_dir: Path, *, author_name: str, author_email: str) -> WorkspaceFactory:
+    """`<work_dir>/runs/<run_id>/repo` (the clone) and `.../state` (never committed). Kept after the run."""
+
+    def make(job: JobSpec) -> Workspace:
+        run_dir = work_dir / "runs" / str(job.run_id)
+        repo = run_dir / "repo"
+        if repo.exists():
+            raise FileExistsError(f"workspace for run {job.run_id} already exists")
+        repo.mkdir(parents=True)
+        (run_dir / "state").mkdir(parents=True, exist_ok=True)
+        return GitWorkspace(repo, run_dir / "state", author_name=author_name, author_email=author_email)
+
+    return make

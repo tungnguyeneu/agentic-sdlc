@@ -1,5 +1,6 @@
 """InProcessLauncher (dev): runs workers in threads of the control plane process."""
 
+import functools
 import logging
 import threading
 from collections.abc import Callable
@@ -9,14 +10,24 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.queue import claim_run
 from app.core.runs import RunService
+from app.core.settings import Settings
 from app.core.states import TERMINAL, RunStatus
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.worker.client import ControlPlaneClient
 from app.worker.pipeline import run_worker
+from app.worker.workspaces import local_workspace_factory
 
 WorkerFn = Callable[[int, ControlPlaneClient], RunStatus]
 logger = logging.getLogger(__name__)
+
+
+def default_worker_fn(settings: Settings) -> WorkerFn:
+    """The real worker: git workspaces under settings.work_dir."""
+    factory = local_workspace_factory(
+        settings.work_dir, author_name=settings.git_author_name, author_email=settings.git_author_email
+    )
+    return functools.partial(run_worker, workspace_factory=factory)
 
 
 def fail_if_not_terminal(session_factory: sessionmaker[Session], run_id: int, error: str) -> None:
@@ -31,9 +42,7 @@ def fail_if_not_terminal(session_factory: sessionmaker[Session], run_id: int, er
 
 
 class InProcessLauncher:
-    def __init__(
-        self, session_factory: sessionmaker[Session], *, max_parallel: int, worker_fn: WorkerFn = run_worker
-    ) -> None:
+    def __init__(self, session_factory: sessionmaker[Session], *, max_parallel: int, worker_fn: WorkerFn) -> None:
         self._factory = session_factory
         self._max_parallel = max_parallel
         self._worker_fn = worker_fn
@@ -71,7 +80,7 @@ class InProcessLauncher:
         fail_if_not_terminal(self._factory, run_id, f"{type(exc).__name__}: {exc}")
 
 
-def run_inline(run_id: int, session_factory: sessionmaker[Session], worker_fn: WorkerFn = run_worker) -> RunStatus:
+def run_inline(run_id: int, session_factory: sessionmaker[Session], worker_fn: WorkerFn) -> RunStatus:
     """Claim one QUEUED run and execute it in the current thread (worker CLI)."""
     with session_scope(session_factory) as s:
         claim_run(s, run_id)

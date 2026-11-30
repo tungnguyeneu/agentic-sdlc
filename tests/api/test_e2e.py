@@ -1,4 +1,6 @@
+import re
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,12 +10,13 @@ from app.api.main import create_app
 from app.core.settings import Settings
 from app.db.models import AuditEvent
 from app.db.session import make_engine, make_session_factory, session_scope
+from tests.launcher.helpers import remote_url
 
 
-def _run_to_done(url: str) -> None:
-    settings = Settings(_env_file=None, database_url=url, dispatch_interval_s=0.05)
+def _run_to_done(url: str, tmp: Path) -> None:
+    settings = Settings(_env_file=None, database_url=url, dispatch_interval_s=0.05, work_dir=tmp / "work")
     with TestClient(create_app(settings)) as client:
-        repo = client.post("/api/repositories", json={"name": "sample", "url": "file:///r.git"}).json()
+        repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp)}).json()
         run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
         deadline = time.monotonic() + 10
         body = run
@@ -23,6 +26,7 @@ def _run_to_done(url: str) -> None:
     assert body["status"] == "DONE", body
     assert len(body["stages"]) == 9
     assert {s["status"] for s in body["stages"]} == {"passed"}
+    assert all(re.fullmatch(r"[0-9a-f]{40}", s["checkpoint_sha"] or "") for s in body["stages"])
     assert body["started_at"] is not None
     assert body["ended_at"] is not None
 
@@ -38,10 +42,10 @@ def _run_to_done(url: str) -> None:
         engine.dispose()
 
 
-def test_run_goes_to_done_through_dispatcher(sqlite_url: str) -> None:
-    _run_to_done(sqlite_url)
+def test_run_goes_to_done_through_dispatcher(sqlite_url: str, tmp_path: Path) -> None:
+    _run_to_done(sqlite_url, tmp_path)
 
 
 @pytest.mark.postgres
-def test_run_goes_to_done_postgres(pg_url: str) -> None:
-    _run_to_done(pg_url)
+def test_run_goes_to_done_postgres(pg_url: str, tmp_path: Path) -> None:
+    _run_to_done(pg_url, tmp_path)

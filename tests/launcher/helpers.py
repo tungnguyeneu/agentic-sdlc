@@ -1,11 +1,25 @@
 """Shared helpers for launcher tests."""
 
+from pathlib import Path
+
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.queue import claim_run
 from app.core.runs import RunService
+from app.core.settings import Settings
 from app.db.models import Run
 from app.db.session import session_scope
+from app.launcher.inprocess import WorkerFn, default_worker_fn
+from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
+
+
+def remote_url(tmp: Path) -> str:
+    """A bare repository with the sample layout."""
+    return make_remote(tmp / "remote", SAMPLE_FILES)
+
+
+def real_worker(tmp: Path) -> WorkerFn:
+    return default_worker_fn(Settings(_env_file=None, work_dir=tmp / "work"))
 
 
 def queue_run(factory: sessionmaker[Session], url: str = "file:///r.git") -> int:

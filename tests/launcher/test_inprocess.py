@@ -1,4 +1,5 @@
 import threading
+from pathlib import Path
 
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
@@ -9,23 +10,24 @@ from app.db.session import session_scope
 from app.launcher.inprocess import InProcessLauncher, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.worker.client import ControlPlaneClient
-from tests.launcher.helpers import claimed_run, load, queue_run
+from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
 
 
-def test_inline_run_reaches_done(session_factory: sessionmaker[Session]) -> None:
-    rid = queue_run(session_factory)
-    assert run_inline(rid, session_factory) is RunStatus.DONE
+def test_inline_run_reaches_done(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    rid = queue_run(session_factory, remote_url(tmp_path))
+    assert run_inline(rid, session_factory, real_worker(tmp_path)) is RunStatus.DONE
     run = load(session_factory, rid)
     assert run.status == RunStatus.DONE
     assert len(run.stage_results) == 9
     assert {r.status for r in run.stage_results} == {"passed"}
+    assert all(r.checkpoint_sha is not None and len(r.checkpoint_sha) == 40 for r in run.stage_results)
     assert run.current_stage is None
     assert run.job.status == "DONE"
 
 
-def test_launcher_runs_in_thread(session_factory: sessionmaker[Session]) -> None:
-    rid = claimed_run(session_factory)
-    launcher = InProcessLauncher(session_factory, max_parallel=2)
+def test_launcher_runs_in_thread(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    rid = claimed_run(session_factory, remote_url(tmp_path))
+    launcher = InProcessLauncher(session_factory, max_parallel=2, worker_fn=real_worker(tmp_path))
     launcher.launch(rid)
     launcher.shutdown(wait=True)
     assert load(session_factory, rid).status == RunStatus.DONE

@@ -17,6 +17,7 @@ class JobSpec:
     work_item_id: int
     repository_url: str
     base_branch: str
+    run_branch: str
     request_text: str
     entry_stage: Stage
     config: Mapping[str, Any]

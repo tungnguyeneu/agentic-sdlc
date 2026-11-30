@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
 from app.core.states import RunStatus, Stage
+from app.core.validation import run_branch_name
 from app.db.session import session_scope
 from app.worker.client import JobSpec, StageReport
 
@@ -28,6 +29,7 @@ class InProcessControlPlaneClient:
                 work_item_id=work_item.id,
                 repository_url=work_item.repository.url,
                 base_branch=work_item.base_branch,
+                run_branch=work_item.branch or run_branch_name(work_item.id),
                 request_text=job.request_text,
                 entry_stage=Stage(job.entry_stage),
                 config=dict(work_item.repository.config),

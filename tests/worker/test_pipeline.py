@@ -1,12 +1,26 @@
+from pathlib import Path
+from typing import Any
+
+import pytest
+
 from app.core.states import PIPELINE, RunStatus, Stage
-from app.worker.client import ControlPlaneClient, JobSpec, StageReport
-from app.worker.pipeline import run_worker
-from tests.worker.fakes import RecordingClient
+from app.worker.client import JobSpec, StageReport
+from app.worker.pipeline import StageContext, run_worker
+from app.workspace.base import Workspace
+from tests.worker.fakes import FakeWorkspace, RecordingClient
 
 
-def test_runs_all_stages_and_finishes_done() -> None:
+@pytest.fixture
+def factory(tmp_path: Path) -> Any:
+    def make(job: JobSpec) -> Workspace:
+        return FakeWorkspace(tmp_path / "repo")
+
+    return make
+
+
+def test_runs_all_stages_and_finishes_done(factory: Any) -> None:
     client = RecordingClient()
-    assert run_worker(1, client) is RunStatus.DONE
+    assert run_worker(1, client, workspace_factory=factory) is RunStatus.DONE
     assert client.calls[0] == ("get_job", (1,))
     assert [a[1] for a in client.names("stage_started")] == list(PIPELINE)
     finished = [a[1] for a in client.names("stage_finished")]
@@ -18,33 +32,33 @@ def test_runs_all_stages_and_finishes_done() -> None:
     assert per_stage == ["heartbeat", "stage_started", "log", "stage_finished"]
 
 
-def test_entry_stage_skips_earlier_stages() -> None:
+def test_entry_stage_skips_earlier_stages(factory: Any) -> None:
     client = RecordingClient(entry_stage=Stage.IMPLEMENT)
-    run_worker(1, client)
+    run_worker(1, client, workspace_factory=factory)
     started = [a[1] for a in client.names("stage_started")]
     assert started[0] is Stage.IMPLEMENT
     assert len(started) == 7
 
 
-def _boom(job: JobSpec, stage: Stage, client: ControlPlaneClient) -> StageReport:
+def _boom(ctx: StageContext) -> StageReport:
     raise ValueError("boom")
 
 
-def test_handler_exception_fails_run() -> None:
+def test_handler_exception_fails_run(factory: Any) -> None:
     client = RecordingClient()
-    assert run_worker(1, client, handlers={Stage.BUILD: _boom}) is RunStatus.FAILED
+    assert run_worker(1, client, workspace_factory=factory, handlers={Stage.BUILD: _boom}) is RunStatus.FAILED
     last_report = client.names("stage_finished")[-1][1]
     assert last_report == StageReport(stage=Stage.BUILD, passed=False, summary="ValueError: boom")
     assert client.names("stage_started")[-1][1] is Stage.BUILD
     assert client.calls[-1] == ("finish_run", (1, RunStatus.FAILED, "ValueError: boom"))
 
 
-def _red(job: JobSpec, stage: Stage, client: ControlPlaneClient) -> StageReport:
-    return StageReport(stage=stage, passed=False, summary="tests red")
+def _red(ctx: StageContext) -> StageReport:
+    return StageReport(stage=ctx.stage, passed=False, summary="tests red")
 
 
-def test_failed_report_stops_pipeline() -> None:
+def test_failed_report_stops_pipeline(factory: Any) -> None:
     client = RecordingClient()
-    assert run_worker(1, client, handlers={Stage.TESTS: _red}) is RunStatus.FAILED
+    assert run_worker(1, client, workspace_factory=factory, handlers={Stage.TESTS: _red}) is RunStatus.FAILED
     assert client.names("stage_started")[-1][1] is Stage.TESTS
     assert client.calls[-1] == ("finish_run", (1, RunStatus.FAILED, "tests red"))
