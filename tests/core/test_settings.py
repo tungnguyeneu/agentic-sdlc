@@ -62,3 +62,16 @@ def test_llm_price_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SDLC_LLM_OUTPUT_COST_PER_MTOK", "")
     s = Settings(_env_file=None)
     assert (s.llm_input_cost_per_mtok, s.llm_output_cost_per_mtok) == (2.0, None)
+
+
+def test_settings_sonar_blank_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("URL", "TOKEN_FILE", "EDITION", "TASK_TIMEOUT_S"):
+        monkeypatch.delenv(f"SDLC_SONAR_{name}", raising=False)
+    s = Settings(_env_file=None)
+    assert (s.sonar_url, s.sonar_token_file, s.sonar_edition, s.sonar_task_timeout_s) == (None, None, "community", 300)
+    monkeypatch.setenv("SDLC_SONAR_URL", " ")
+    monkeypatch.setenv("SDLC_SONAR_TOKEN_FILE", "")
+    s = Settings(_env_file=None)
+    assert (s.sonar_url, s.sonar_token_file) == (None, None)
+    monkeypatch.setenv("SDLC_SONAR_EDITION", "enterprise")
+    assert Settings(_env_file=None).sonar_edition == "enterprise"

@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -29,6 +30,10 @@ class Settings(BaseSettings):
     # USD per million tokens, for models LiteLLM has no price for (e.g. new OpenRouter models); None: LiteLLM's price
     llm_input_cost_per_mtok: float | None = None
     llm_output_cost_per_mtok: float | None = None
+    sonar_url: str | None = None  # the Sonar stage is skipped while unset
+    sonar_edition: Literal["community", "enterprise"] = "community"
+    sonar_token_file: Path | None = None  # the token lives in this file, never in an environment variable
+    sonar_task_timeout_s: float = 300  # wait for the server's background task after a scan
 
     @field_validator(
         "llm_model",
@@ -36,6 +41,8 @@ class Settings(BaseSettings):
         "llm_api_key_file",
         "llm_input_cost_per_mtok",
         "llm_output_cost_per_mtok",
+        "sonar_url",
+        "sonar_token_file",
         mode="before",
     )
     @classmethod

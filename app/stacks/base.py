@@ -16,6 +16,12 @@ class GateSpec:
     timeout_s: float
 
 
+@dataclass(frozen=True)
+class SonarScan:
+    gate: GateSpec  # the scan command; reports: the scanner's report-task.txt
+    scan_outputs: tuple[str, ...]  # repo-root directories the scanner leaves behind, deleted after the scan
+
+
 class StackPack(Protocol):
     @property
     def name(self) -> str: ...
@@ -61,6 +67,13 @@ class StackPack(Protocol):
 
     def formatter(self, build_tool: str, name: str) -> tuple[str, ...]:
         """The argv of the configured formatter (e.g. spotless); ValueError for an unknown one."""
+        ...
+
+    def sonar_scan(
+        self, build_tool: str, root: Path, *, host_url: str, project_key: str, token_file: Path, branch: str | None
+    ) -> SonarScan:
+        """The Sonar scan (architecture §5.1): imports the coverage gate's report; the token is read from
+        `token_file` by the build, never passed in argv or the environment. ValueError when not supported."""
         ...
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:

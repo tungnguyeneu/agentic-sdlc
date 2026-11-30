@@ -1,0 +1,22 @@
+// Sonar scan without touching the target repository's build (agentic-sdlc, architecture §5.1).
+// Applies the SonarQube plugin only when the repository has none (-PsdlcSonarApply=true), and sets the token from a
+// file (-PsdlcSonarTokenFile=<path>): never from the command line or the environment. The server URL, project key and
+// coverage report path come as -Dsonar.* system properties, which win over anything the repository's build sets.
+initscript {
+    repositories { gradlePluginPortal() }
+    dependencies { classpath 'org.sonarsource.scanner.gradle:sonarqube-gradle-plugin:7.6.0.18749' }
+}
+
+rootProject {
+    if (findProperty('sdlcSonarApply') == 'true') {
+        apply plugin: org.sonarqube.gradle.SonarQubePlugin
+    }
+    pluginManager.withPlugin('org.sonarqube') {
+        def token = new File(property('sdlcSonarTokenFile') as String).text.trim()
+        sonar {
+            properties {
+                property 'sonar.token', token
+            }
+        }
+    }
+}

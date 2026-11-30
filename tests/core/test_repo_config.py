@@ -47,3 +47,22 @@ def test_repo_config_budgets_formatter_and_new_caps() -> None:
 def test_repo_config_coverage_branches_default_false() -> None:
     assert load_repo_config({}).coverage.branches is False
     assert load_repo_config({"coverage": {"branches": True}}).coverage.branches is True
+
+
+def test_default_project_key() -> None:
+    from app.core.repo_config import default_project_key
+
+    assert default_project_key("file:///tmp/x/spring-sample.git") == "spring-sample"
+    assert default_project_key("https://h/o/my repo") == "my-repo"
+    assert default_project_key("https://h/o/123") == "sdlc-123"
+    assert default_project_key("https://h/o/svc.git/") == "svc"
+
+
+def test_repo_config_sonar_and_triage() -> None:
+    config = load_repo_config({})
+    assert (config.sonar.project_key, config.optional_gates.triage) == (None, False)
+    config = load_repo_config({"sonar": {"project_key": "my-service"}, "optional_gates": {"triage": True}})
+    assert (config.sonar.project_key, config.optional_gates.triage) == ("my-service", True)
+    for bad in ("a b", "123", ""):
+        with pytest.raises(InvalidRepoConfig):
+            load_repo_config({"sonar": {"project_key": bad}})

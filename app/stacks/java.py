@@ -3,7 +3,11 @@
 from pathlib import Path
 
 from app.core.states import Stage
-from app.stacks.base import GateName, GateSpec
+from app.stacks.base import GateName, GateSpec, SonarScan
+
+SONAR_INIT_SCRIPT = Path(__file__).parent / "resources" / "sonar-init.gradle"
+SONAR_REPORT_TASK = "build/sonar/report-task.txt"
+SONAR_SCAN_OUTPUTS = (".sonar", ".scannerwork")
 
 BASE_ALLOWED = (".sdlc/**",)
 
@@ -116,6 +120,34 @@ class JavaPack:
         if name not in _FORMATTERS:
             raise ValueError(f"unknown formatter for the java pack: {name}")
         return _COMMANDS[build_tool] + _FORMATTERS[name][build_tool]
+
+    def sonar_scan(
+        self, build_tool: str, root: Path, *, host_url: str, project_key: str, token_file: Path, branch: str | None
+    ) -> SonarScan:
+        self._check(build_tool)
+        if build_tool == "maven":
+            raise ValueError("sonar scan is not supported for maven yet")
+        own_plugin = any(
+            (root / name).is_file() and "org.sonarqube" in (root / name).read_text(errors="replace")
+            for name in ("build.gradle", "build.gradle.kts")
+        )
+        coverage_report = _GATES[build_tool]["coverage"][1][0]
+        argv = (
+            *_COMMANDS[build_tool],
+            "-I",
+            str(SONAR_INIT_SCRIPT.resolve()),
+            f"-PsdlcSonarTokenFile={token_file}",
+            f"-PsdlcSonarApply={'false' if own_plugin else 'true'}",
+            f"-Dsonar.host.url={host_url}",
+            f"-Dsonar.projectKey={project_key}",
+            f"-Dsonar.coverage.jacoco.xmlReportPaths={coverage_report}",
+            *((f"-Dsonar.branch.name={branch}",) if branch else ()),
+            "test",
+            "jacocoTestReport",
+            "sonar",
+        )
+        gate = GateSpec(argv=argv, reports=(SONAR_REPORT_TASK,), timeout_s=self._timeout_s)
+        return SonarScan(gate=gate, scan_outputs=SONAR_SCAN_OUTPUTS)
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:
         self._check(build_tool)

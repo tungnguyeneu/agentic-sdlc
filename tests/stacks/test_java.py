@@ -115,3 +115,59 @@ def test_java_pack_red_and_formatter_settings() -> None:
     assert pack.formatter("gradle", "spotless") == ("./gradlew", "--no-daemon", "--console=plain", "spotlessApply")
     with pytest.raises(ValueError):
         pack.formatter("gradle", "prettier")
+
+
+def _scan(root: Path, branch: str | None = None) -> tuple[str, ...]:
+    scan = PACK.sonar_scan(
+        "gradle",
+        root,
+        host_url="http://127.0.0.1:9000",
+        project_key="k",
+        token_file=Path("/run/secrets/sonar.token"),
+        branch=branch,
+    )
+    assert scan.gate.reports == ("build/sonar/report-task.txt",)
+    assert scan.scan_outputs == (".sonar", ".scannerwork")
+    return scan.gate.argv
+
+
+def test_sonar_scan_forces_host_and_key(tmp_path: Path) -> None:
+    (tmp_path / "build.gradle").write_text("sonar { properties { property 'sonar.host.url', 'https://team' } }\n")
+    argv = _scan(tmp_path)
+    assert argv[:3] == ("./gradlew", "--no-daemon", "--console=plain")
+    assert "-Dsonar.host.url=http://127.0.0.1:9000" in argv and "-Dsonar.projectKey=k" in argv
+    assert "-Dsonar.coverage.jacoco.xmlReportPaths=build/reports/jacoco/test/jacocoTestReport.xml" in argv
+    assert "-PsdlcSonarTokenFile=/run/secrets/sonar.token" in argv
+    assert argv[-3:] == ("test", "jacocoTestReport", "sonar")
+    init = argv[argv.index("-I") + 1]
+    assert Path(init).is_absolute() and Path(init).is_file()
+
+
+def test_sonar_scan_applies_plugin_only_without_repo_plugin(tmp_path: Path) -> None:
+    (tmp_path / "build.gradle").write_text("plugins { id 'java' }\n")
+    assert "-PsdlcSonarApply=true" in _scan(tmp_path)
+    (tmp_path / "build.gradle").write_text("plugins { id 'org.sonarqube' version '7.6.0.18749' }\n")
+    assert "-PsdlcSonarApply=false" in _scan(tmp_path)
+    (tmp_path / "build.gradle").unlink()
+    (tmp_path / "build.gradle.kts").write_text('plugins { id("org.sonarqube") }\n')
+    assert "-PsdlcSonarApply=false" in _scan(tmp_path)
+
+
+def test_sonar_scan_branch_param(tmp_path: Path) -> None:
+    (tmp_path / "build.gradle").write_text("")
+    assert "-Dsonar.branch.name=agent/wi-1" in _scan(tmp_path, "agent/wi-1")
+    assert not any(a.startswith("-Dsonar.branch.name") for a in _scan(tmp_path))
+
+
+def test_sonar_scan_maven_not_supported(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not supported for maven"):
+        PACK.sonar_scan("maven", tmp_path, host_url="h", project_key="k", token_file=Path("/t"), branch=None)
+
+
+def test_sonar_init_script_ships() -> None:
+    from app.stacks.java import SONAR_INIT_SCRIPT
+
+    text = SONAR_INIT_SCRIPT.read_text()
+    assert "sonarqube-gradle-plugin:7.6.0.18749" in text
+    assert "sdlcSonarTokenFile" in text and "sdlcSonarApply" in text
+    assert "withPlugin('org.sonarqube')" in text
