@@ -27,6 +27,8 @@ _COMMANDS: dict[str, tuple[str, ...]] = {
     "maven": ("./mvnw", "-B", "-ntp"),
 }
 
+READ_ONLY_GIT: tuple[tuple[str, ...], ...] = (("git", "status"), ("git", "diff"), ("git", "log"), ("git", "show"))
+
 _GATES: dict[str, dict[GateName, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     "gradle": {
         "build": (("test",), ("build/test-results/test/*.xml",)),
@@ -82,6 +84,9 @@ class JavaPack:
     def wrapper(self, build_tool: str) -> str:
         self._check(build_tool)
         return "gradlew" if build_tool == "gradle" else "mvnw"
+
+    def agent_commands(self, build_tool: str) -> tuple[tuple[str, ...], ...]:
+        return ((f"./{self.wrapper(build_tool)}",), *READ_ONLY_GIT)
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:
         self._check(build_tool)

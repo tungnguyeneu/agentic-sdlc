@@ -89,3 +89,13 @@ def test_registry() -> None:
     assert get_pack("java").name == "java"
     with pytest.raises(KeyError):
         get_pack("cobol")
+
+
+def test_java_pack_agent_commands() -> None:
+    from app.stacks.java import JavaPack
+
+    pack = JavaPack()
+    assert pack.agent_commands("gradle")[0] == ("./gradlew",)
+    assert pack.agent_commands("maven")[0] == ("./mvnw",)
+    assert ("git", "diff") in pack.agent_commands("gradle")
+    assert ("git", "push") not in pack.agent_commands("gradle")

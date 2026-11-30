@@ -40,6 +40,10 @@ class StackPack(Protocol):
         """Repository-relative path of the build wrapper the gate commands use."""
         ...
 
+    def agent_commands(self, build_tool: str) -> tuple[tuple[str, ...], ...]:
+        """Command prefixes an agent's `run_command` may start with (the build wrapper, read-only git)."""
+        ...
+
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:
         """Build-tool cache variables pointing into the repository's own cache directory."""
         ...
