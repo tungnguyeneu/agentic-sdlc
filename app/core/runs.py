@@ -1,0 +1,160 @@
+"""RunService: the one place that changes run status (architecture §10).
+
+Services flush and never commit; callers own the transaction (session_scope or the API session dependency).
+"""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.clock import utcnow
+from app.core.states import (
+    TERMINAL,
+    InvalidTransition,
+    JobKind,
+    RunStatus,
+    Stage,
+    StageStatus,
+    check_transition,
+)
+from app.db.models import AuditEvent, Job, Repository, Run, StageResult, WorkItem
+
+
+class NotFound(Exception):
+    pass
+
+
+class DuplicateRepository(Exception):
+    pass
+
+
+class RunService:
+    def __init__(self, session: Session, clock: Callable[[], datetime] = utcnow) -> None:
+        self.session = session
+        self.clock = clock
+
+    def create_repository(
+        self,
+        *,
+        name: str,
+        url: str,
+        stack: str,
+        build_tool: str | None,
+        autonomy_level: str,
+        config: dict[str, Any],
+        actor: str,
+    ) -> Repository:
+        if self.session.scalar(select(Repository.id).where(Repository.url == url)) is not None:
+            raise DuplicateRepository(url)
+        repo = Repository(
+            name=name,
+            url=url,
+            stack=stack,
+            build_tool=build_tool,
+            autonomy_level=autonomy_level,
+            config=config,
+            created_at=self.clock(),
+        )
+        self.session.add(repo)
+        self.session.flush()
+        self._audit(actor, "repository.created", f"repository:{repo.id}", {"url": url})
+        return repo
+
+    def create_run(self, *, repository_id: int, base_branch: str, request_text: str, actor: str) -> Run:
+        repo = self.session.get(Repository, repository_id)
+        if repo is None:
+            raise NotFound(f"repository {repository_id}")
+        now = self.clock()
+        work_item = WorkItem(repository=repo, base_branch=base_branch, created_at=now)
+        job = Job(
+            work_item=work_item,
+            kind=JobKind.INITIAL,
+            request_text=request_text,
+            entry_stage=Stage.PLAN,
+            status=RunStatus.QUEUED,
+            created_at=now,
+        )
+        run = Run(job=job, status=RunStatus.QUEUED, created_at=now)
+        self.session.add_all([work_item, job, run])
+        self.session.flush()
+        self._audit(actor, "run.created", f"run:{run.id}", {"repository_id": repository_id})
+        return run
+
+    def get_run(self, run_id: int, *, lock: bool = False) -> Run:
+        stmt = select(Run).where(Run.id == run_id)
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        run = self.session.scalar(stmt)
+        if run is None:
+            raise NotFound(f"run {run_id}")
+        return run
+
+    def transition(self, run_id: int, target: RunStatus, *, actor: str, error: str | None = None) -> Run:
+        run = self.get_run(run_id, lock=True)
+        current = RunStatus(run.status)
+        check_transition(current, target)
+        now = self.clock()
+        run.status = target
+        if target is RunStatus.RUNNING and run.started_at is None:
+            run.started_at = now
+        if target in TERMINAL:
+            run.ended_at = now
+            run.current_stage = None
+        if error is not None:
+            run.error = error
+        run.job.status = target
+        self._audit(actor, "run.transition", f"run:{run.id}", {"from": current.value, "to": target.value})
+        self.session.flush()
+        return run
+
+    def start_stage(self, run_id: int, stage: Stage) -> StageResult:
+        run = self.get_run(run_id, lock=True)
+        if run.status != RunStatus.RUNNING:
+            raise InvalidTransition(RunStatus(run.status), RunStatus.RUNNING)
+        previous = self.session.scalar(
+            select(func.count())
+            .select_from(StageResult)
+            .where(StageResult.run_id == run_id, StageResult.stage == stage)
+        )
+        result = StageResult(
+            run=run,
+            stage=stage,
+            attempt=(previous or 0) + 1,
+            status=StageStatus.RUNNING,
+            started_at=self.clock(),
+        )
+        run.current_stage = stage
+        self.session.add(result)
+        self.session.flush()
+        return result
+
+    def finish_stage(
+        self, run_id: int, stage: Stage, *, passed: bool, summary: str | None, checkpoint_sha: str | None
+    ) -> StageResult:
+        result = self.session.scalar(
+            select(StageResult)
+            .where(
+                StageResult.run_id == run_id,
+                StageResult.stage == stage,
+                StageResult.status == StageStatus.RUNNING,
+            )
+            .order_by(StageResult.attempt.desc())
+        )
+        if result is None:
+            raise ValueError(f"stage {stage} of run {run_id} is not running")
+        result.status = StageStatus.PASSED if passed else StageStatus.FAILED
+        result.summary = summary
+        result.checkpoint_sha = checkpoint_sha
+        result.ended_at = self.clock()
+        self.session.flush()
+        return result
+
+    def heartbeat(self, run_id: int) -> None:
+        self.get_run(run_id).heartbeat_at = self.clock()
+        self.session.flush()
+
+    def _audit(self, actor: str, action: str, target: str, payload: dict[str, Any]) -> None:
+        self.session.add(AuditEvent(actor=actor, action=action, target=target, payload=payload, ts=self.clock()))
