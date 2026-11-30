@@ -88,3 +88,10 @@ def test_hostile_ids_and_nul_rejected(client: TestClient) -> None:
     assert client.post("/api/runs", json={"repository_id": repo_id, "request_text": "a\u0000b"}).status_code == 422
     assert client.post("/api/repositories", json={"name": "a\u0000", "url": "u2"}).status_code == 422
     assert client.post("/api/repositories", json={"name": "a", "url": "u\u0000"}).status_code == 422
+
+
+def test_hostile_branch_422(client: TestClient) -> None:
+    repo_id = make_repo(client)
+    for branch in ("a..b", "a.lock", ".hidden"):
+        r = client.post("/api/runs", json={"repository_id": repo_id, "request_text": "x", "base_branch": branch})
+        assert r.status_code == 422, branch

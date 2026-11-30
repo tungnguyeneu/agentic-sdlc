@@ -22,3 +22,8 @@ def test_duplicate_repository_409(client: TestClient) -> None:
 def test_repository_validation_422(client: TestClient) -> None:
     assert client.post("/api/repositories", json={"name": "a", "url": ""}).status_code == 422
     assert client.post("/api/repositories", json={"name": "a", "url": "u", "build_tool": "ant"}).status_code == 422
+
+
+def test_hostile_url_422(client: TestClient) -> None:
+    for url in ("ext::sh -c x", "--upload-pack=x", "git@host:x.git", "https://u:p@h/x.git"):
+        assert client.post("/api/repositories", json={"name": "a", "url": url}).status_code == 422, url

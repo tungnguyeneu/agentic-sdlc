@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from app.core.states import RunStatus
+from app.core.validation import validate_branch_name, validate_repo_url
 
 MAX_ID = 2**31 - 1
 DbId = Annotated[int, Field(ge=1, le=MAX_ID)]
@@ -20,13 +21,14 @@ def _no_nul(value: str) -> str:
 # Postgres text columns reject NUL; refuse it at the edge instead of failing with a 500.
 Text = Annotated[str, AfterValidator(_no_nul)]
 
-# Starts without "-" so it can never be read as a git option; M2 adds full ref-name validation.
-BRANCH_PATTERN = r"^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,254}$"
+# Values that reach git are validated here and again by the workspace.
+RepoUrl = Annotated[str, AfterValidator(validate_repo_url)]
+BranchName = Annotated[str, AfterValidator(validate_branch_name)]
 
 
 class RepositoryCreate(BaseModel):
     name: Text = Field(min_length=1, max_length=200)
-    url: Text = Field(min_length=1, max_length=1000)
+    url: RepoUrl = Field(min_length=1, max_length=1000)
     stack: Literal["java"] = "java"
     build_tool: Literal["gradle", "maven"] | None = None
     autonomy_level: Literal["supervised", "standard", "autonomous"] = "supervised"
@@ -47,7 +49,7 @@ class RepositoryOut(BaseModel):
 
 class RunCreate(BaseModel):
     repository_id: DbId
-    base_branch: str = Field(default="main", pattern=BRANCH_PATTERN)
+    base_branch: BranchName = "main"
     request_text: Text = Field(min_length=1, max_length=20000)
 
 

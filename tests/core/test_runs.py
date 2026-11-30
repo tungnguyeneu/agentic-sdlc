@@ -135,3 +135,22 @@ def test_heartbeat_sets_time(session_factory: sessionmaker[Session]) -> None:
         hb = svc(s).get_run(rid).heartbeat_at
         assert hb is not None
         assert hb.replace(tzinfo=UTC) == T0
+
+
+def test_create_run_sets_run_branch(session_factory: sessionmaker[Session]) -> None:
+    with session_scope(session_factory) as s:
+        run = svc(s).get_run(_run(s))
+        assert run.job.work_item.branch == f"agent/wi-{run.job.work_item.id}"
+
+
+def test_terminal_transition_closes_open_stage(session_factory: sessionmaker[Session]) -> None:
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        service = svc(s)
+        service.transition(rid, RunStatus.RUNNING, actor="system")
+        service.start_stage(rid, Stage.PLAN)
+        service.transition(rid, RunStatus.FAILED, actor="system")
+        (result,) = service.get_run(rid).stage_results
+        assert result.status == "failed"
+        assert result.ended_at is not None
+        assert result.summary == "run ended: FAILED"

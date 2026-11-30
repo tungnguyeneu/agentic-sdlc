@@ -20,6 +20,7 @@ from app.core.states import (
     StageStatus,
     check_transition,
 )
+from app.core.validation import run_branch_name
 from app.db.models import AuditEvent, Job, Repository, Run, StageResult, WorkItem
 
 
@@ -80,6 +81,7 @@ class RunService:
         run = Run(job=job, status=RunStatus.QUEUED, created_at=now)
         self.session.add_all([work_item, job, run])
         self.session.flush()
+        work_item.branch = run_branch_name(work_item.id)
         self._audit(actor, "run.created", f"run:{run.id}", {"repository_id": repository_id})
         return run
 
@@ -103,6 +105,11 @@ class RunService:
         if target in TERMINAL:
             run.ended_at = now
             run.current_stage = None
+            for result in run.stage_results:
+                if result.status == StageStatus.RUNNING:
+                    result.status = StageStatus.FAILED
+                    result.ended_at = now
+                    result.summary = result.summary or f"run ended: {target.value}"
         if error is not None:
             run.error = error
         run.job.status = target
