@@ -95,3 +95,25 @@ def test_hostile_branch_422(client: TestClient) -> None:
     for branch in ("a..b", "a.lock", ".hidden"):
         r = client.post("/api/runs", json={"repository_id": repo_id, "request_text": "x", "base_branch": branch})
         assert r.status_code == 422, branch
+
+
+def test_run_detail_shows_stage_usage(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    from app.core.states import Stage
+
+    run_id = int(str(_create(client, make_repo(client))["id"]))
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        service.transition(run_id, RunStatus.RUNNING, actor="system")
+        service.start_stage(run_id, Stage.PLAN)
+        service.finish_stage(
+            run_id,
+            Stage.PLAN,
+            passed=True,
+            summary=None,
+            checkpoint_sha=None,
+            input_tokens=10,
+            output_tokens=5,
+            cost_usd=0.25,
+        )
+    stage = client.get(f"/api/runs/{run_id}").json()["stages"][0]
+    assert (stage["input_tokens"], stage["output_tokens"], stage["cost_usd"]) == (10, 5, 0.25)

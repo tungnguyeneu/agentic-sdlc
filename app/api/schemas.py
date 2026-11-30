@@ -63,6 +63,9 @@ class StageOut(BaseModel):
     checkpoint_sha: str | None
     started_at: datetime
     ended_at: datetime | None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
 
 
 class RunOut(BaseModel):

@@ -5,6 +5,7 @@ Services flush and never commit; callers own the transaction (session_scope or t
 
 from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
@@ -139,7 +140,16 @@ class RunService:
         return result
 
     def finish_stage(
-        self, run_id: int, stage: Stage, *, passed: bool, summary: str | None, checkpoint_sha: str | None
+        self,
+        run_id: int,
+        stage: Stage,
+        *,
+        passed: bool,
+        summary: str | None,
+        checkpoint_sha: str | None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cost_usd: float | None = None,
     ) -> StageResult:
         result = self.session.scalar(
             select(StageResult)
@@ -155,6 +165,9 @@ class RunService:
         result.status = StageStatus.PASSED if passed else StageStatus.FAILED
         result.summary = summary
         result.checkpoint_sha = checkpoint_sha
+        result.input_tokens = input_tokens
+        result.output_tokens = output_tokens
+        result.cost_usd = None if cost_usd is None else Decimal(str(cost_usd))
         result.ended_at = self.clock()
         self.session.flush()
         return result

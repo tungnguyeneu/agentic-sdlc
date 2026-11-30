@@ -63,6 +63,7 @@ class FakeWorkspace:
     def __init__(self, root: Path) -> None:
         self._root = root
         self._commits = 0
+        self.resets: list[str] = []
 
     @property
     def root(self) -> Path:
@@ -90,7 +91,7 @@ class FakeWorkspace:
         return self.head()
 
     def reset_to(self, sha: str) -> None:
-        pass
+        self.resets.append(sha)
 
     def is_ancestor(self, sha: str) -> bool:
         return True

@@ -13,6 +13,8 @@ class InvalidRepoConfig(ValueError):
 class RetryCaps(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
+    plan: int = Field(3, ge=0)
+    tests: int = Field(3, ge=0)
     build: int = Field(3, ge=0)
     style: int = Field(3, ge=0)
     coverage: int = Field(3, ge=0)
@@ -28,6 +30,12 @@ class CoverageConfig(BaseModel):
     threshold: float = Field(0.90, ge=0, le=1)
 
 
+class Budgets(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    max_tokens: int = Field(2_000_000, ge=1)
+
+
 class RepoConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -35,6 +43,8 @@ class RepoConfig(BaseModel):
     build_tool: Literal["gradle", "maven"] | None = None
     coverage: CoverageConfig = Field(default_factory=CoverageConfig)
     retry_caps: RetryCaps = Field(default_factory=RetryCaps)
+    budgets: Budgets = Field(default_factory=Budgets)
+    formatter: Literal["none", "spotless"] = "none"
 
 
 def load_repo_config(raw: Mapping[str, Any]) -> RepoConfig:

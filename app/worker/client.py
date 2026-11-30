@@ -31,6 +31,9 @@ class StageReport:
     passed: bool
     summary: str | None = None
     checkpoint_sha: str | None = None
+    input_tokens: int | None = None  # agent stages only (M4); None for code stages
+    output_tokens: int | None = None
+    cost_usd: float | None = None
 
 
 class ControlPlaneClient(Protocol):

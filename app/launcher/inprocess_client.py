@@ -51,7 +51,14 @@ class InProcessControlPlaneClient:
     def stage_finished(self, run_id: int, report: StageReport) -> None:
         with session_scope(self._factory) as s:
             RunService(s).finish_stage(
-                run_id, report.stage, passed=report.passed, summary=report.summary, checkpoint_sha=report.checkpoint_sha
+                run_id,
+                report.stage,
+                passed=report.passed,
+                summary=report.summary,
+                checkpoint_sha=report.checkpoint_sha,
+                input_tokens=report.input_tokens,
+                output_tokens=report.output_tokens,
+                cost_usd=report.cost_usd,
             )
 
     def log(self, run_id: int, stage: Stage | None, level: str, text: str) -> None:

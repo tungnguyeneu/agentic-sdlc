@@ -3,10 +3,11 @@
 Setup clones the repository and creates the run branch. After every stage, worker code stages the changes, runs the
 diff gate against the last checkpoint and commits a checkpoint. Stage order is deterministic code, never an LLM.
 
-Gate stages (build, style, coverage, review, sonar) run through a `GateRunner` when one is given. A failed gate writes
-`feedback-<N>.md` as a run artifact and sends the run back to Implement; a per-gate retry cap or the global budget
-ends the run in ESCALATED. Without a gate runner, gate stages are dummies (the M2 behaviour). Plan, Tests, Implement
-and PR stay dummies until M4/M6.
+Gate stages (build, style, coverage, review, sonar) run through a `GateRunner` when one is given. Agent stages (Plan,
+Tests, Implement) run through handlers, which may return a `StageOutcome` carrying their own check (plan schema, red
+gate). A failed check writes `feedback-<N>.md` as a run artifact and retries its target stage (`RETRY_TARGET`: Plan
+and Tests retry themselves, gates go back to Implement); a per-check retry cap or the global budget ends the run in
+ESCALATED, and so does the token budget. Without handlers or a gate runner, stages are dummies (the M2 behaviour).
 """
 
 import logging
@@ -28,6 +29,11 @@ from app.workspace.base import Workspace
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
 HEARTBEAT_INTERVAL_S = 30.0  # well under the control plane's heartbeat timeout (300 s by default)
 GATE_STAGES: tuple[Stage, ...] = (Stage.BUILD, Stage.STYLE, Stage.COVERAGE, Stage.REVIEW, Stage.SONAR)
+RETRY_TARGET: Mapping[Stage, Stage] = {
+    Stage.PLAN: Stage.PLAN,
+    Stage.TESTS: Stage.TESTS,
+    **{gate: Stage.IMPLEMENT for gate in GATE_STAGES},
+}
 logger = logging.getLogger(__name__)
 
 
@@ -40,10 +46,18 @@ class StageContext:
     repo_config: RepoConfig = field(default_factory=RepoConfig)
     base_sha: str = ""  # the run base: the base-branch commit cloned at setup
     attempt: int = 1  # attempt number of this stage in this run
-    feedback: str | None = None  # the latest feedback-N.md text, for Implement
+    feedback: str | None = None  # the latest feedback-N.md text addressed to this stage
 
 
-StageHandler = Callable[[StageContext], StageReport]
+@dataclass(frozen=True)
+class StageOutcome:
+    """A handler's report plus the verdict of its own check; a failed `gate` is retried like a gate failure."""
+
+    report: StageReport
+    gate: GateResult | None = None
+
+
+StageHandler = Callable[[StageContext], StageReport | StageOutcome]
 WorkspaceFactory = Callable[[JobSpec], Workspace]
 GateRunner = Callable[[Stage, StageContext], GateResult]
 
@@ -119,6 +133,13 @@ def _heartbeating(client: ControlPlaneClient, run_id: int, interval_s: float) ->
         thread.join()
 
 
+def _escalate_budget(client: ControlPlaneClient, run_id: int, stage: Stage, used: int, limit: int) -> RunStatus:
+    error = f"token budget exceeded: {used} > {limit}"
+    client.log(run_id, stage, "warning", error)
+    client.finish_run(run_id, RunStatus.ESCALATED, error=error)
+    return RunStatus.ESCALATED
+
+
 def _cap(config: RepoConfig, stage: Stage) -> int:
     caps: int = getattr(config.retry_caps, stage.value)
     return caps
@@ -160,7 +181,8 @@ def run_worker(
     attempts: Counter[Stage] = Counter()
     gate_failures: Counter[Stage] = Counter()
     iterations = 0
-    feedback: str | None = None
+    tokens = 0
+    feedback: dict[Stage, str] = {}
     queue = list(stages_from(job.entry_stage))
     while queue:
         stage = queue.pop(0)
@@ -175,7 +197,7 @@ def run_worker(
             repo_config=config,
             base_sha=base_sha,
             attempt=attempts[stage],
-            feedback=feedback,
+            feedback=feedback.get(stage),
         )
         gate_result: GateResult | None = None
         try:
@@ -184,31 +206,42 @@ def run_worker(
                     gate_result = gate_runner(stage, ctx)
                     report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
                 else:
-                    report = handlers.get(stage, dummy_stage)(ctx)
+                    result = handlers.get(stage, dummy_stage)(ctx)
+                    if isinstance(result, StageOutcome):
+                        report, gate_result = result.report, result.gate
+                    else:
+                        report = result
                 if report.passed:
                     report = _checkpoint(ws, run_id, report, checkpoint, paths)
         except Exception as exc:
             gate_result = None
             report = StageReport(stage=stage, passed=False, summary=_error(exc))
 
+        tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
         if report.passed and report.checkpoint_sha is not None:
             checkpoint = report.checkpoint_sha
+            feedback.pop(stage, None)
             client.stage_finished(run_id, report)
+            if tokens > config.budgets.max_tokens:
+                return _escalate_budget(client, run_id, stage, tokens, config.budgets.max_tokens)
             continue
 
-        if gate_result is not None and not gate_result.passed:
-            # A gate verdict, not an error: feedback, then back to Implement unless a cap is hit.
+        if gate_result is not None and not gate_result.passed and stage in RETRY_TARGET:
+            # A check's verdict, not an error: feedback, then retry the target stage unless a cap is hit.
             iterations += 1
             gate_failures[stage] += 1
-            feedback = render_feedback([gate_result], iteration=iterations)
-            client.put_artifact(run_id, f"feedback-{iterations}.md", feedback.encode())
+            target = RETRY_TARGET[stage]
+            feedback[target] = render_feedback([gate_result], iteration=iterations)
+            client.put_artifact(run_id, f"feedback-{iterations}.md", feedback[target].encode())
             client.stage_finished(run_id, report)
             _reset(ws, checkpoint)
             if gate_failures[stage] > _cap(config, stage) or iterations > config.retry_caps.global_:
                 client.log(run_id, stage, "warning", f"retry cap reached after {iterations} gate failure(s)")
                 client.finish_run(run_id, RunStatus.ESCALATED, error=report.summary)
                 return RunStatus.ESCALATED
-            queue = list(stages_from(Stage.IMPLEMENT))
+            if tokens > config.budgets.max_tokens:
+                return _escalate_budget(client, run_id, stage, tokens, config.budgets.max_tokens)
+            queue = list(stages_from(target))
             continue
 
         _reset(ws, checkpoint)

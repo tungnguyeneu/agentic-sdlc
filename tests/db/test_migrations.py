@@ -64,3 +64,23 @@ def test_upgrade_head_postgres() -> None:
     url = os.environ["SDLC_TEST_DATABASE_URL"]
     command.upgrade(_cfg(url), "head")
     assert _version(url) == HEAD
+
+
+def test_migration_0003_adds_usage_columns(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    command.upgrade(_cfg(url), "head")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as c:
+            columns = {col["name"] for col in inspect(c).get_columns("stage_result")}
+        assert {"input_tokens", "output_tokens", "cost_usd"} <= columns
+    finally:
+        engine.dispose()
+    command.downgrade(_cfg(url), "0002")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as c:
+            columns = {col["name"] for col in inspect(c).get_columns("stage_result")}
+        assert not {"input_tokens", "output_tokens", "cost_usd"} & columns
+    finally:
+        engine.dispose()
