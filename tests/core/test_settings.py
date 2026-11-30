@@ -33,3 +33,13 @@ def test_env_example_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=Path(__file__).resolve().parents[2] / ".env.example")
     assert s.local_user == "me"
     assert s.database_url == "postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc"
+
+
+def test_dispatcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("DISPATCHER_ENABLED", "DISPATCH_INTERVAL_S", "MAX_PARALLEL_RUNS", "HEARTBEAT_TIMEOUT_S"):
+        monkeypatch.delenv(f"SDLC_{name}", raising=False)
+    s = Settings(_env_file=None)
+    assert s.dispatcher_enabled is True
+    assert s.dispatch_interval_s == 1.0
+    assert s.max_parallel_runs == 2
+    assert s.heartbeat_timeout_s == 300

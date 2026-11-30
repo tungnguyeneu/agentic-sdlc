@@ -1,0 +1,84 @@
+"""InProcessLauncher (dev): runs workers in threads of the control plane process."""
+
+import logging
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.queue import claim_run
+from app.core.runs import RunService
+from app.core.states import TERMINAL, RunStatus
+from app.db.session import session_scope
+from app.launcher.inprocess_client import InProcessControlPlaneClient
+from app.worker.client import ControlPlaneClient
+from app.worker.pipeline import run_worker
+
+WorkerFn = Callable[[int, ControlPlaneClient], RunStatus]
+logger = logging.getLogger(__name__)
+
+
+def fail_if_not_terminal(session_factory: sessionmaker[Session], run_id: int, error: str) -> None:
+    """Mark a run FAILED after a crash, unless it already ended. Never raises."""
+    try:
+        with session_scope(session_factory) as s:
+            service = RunService(s)
+            if RunStatus(service.get_run(run_id).status) not in TERMINAL:
+                service.transition(run_id, RunStatus.FAILED, actor="system", error=error)
+    except Exception:
+        logger.exception("could not mark run %s as failed", run_id)
+
+
+class InProcessLauncher:
+    def __init__(
+        self, session_factory: sessionmaker[Session], *, max_parallel: int, worker_fn: WorkerFn = run_worker
+    ) -> None:
+        self._factory = session_factory
+        self._max_parallel = max_parallel
+        self._worker_fn = worker_fn
+        self._executor = ThreadPoolExecutor(max_workers=max_parallel, thread_name_prefix="worker")
+        self._lock = threading.Lock()
+        self._in_flight = 0
+
+    def has_capacity(self) -> bool:
+        with self._lock:
+            return self._in_flight < self._max_parallel
+
+    def launch(self, run_id: int) -> None:
+        with self._lock:
+            self._in_flight += 1
+        try:
+            future = self._executor.submit(self._worker_fn, run_id, InProcessControlPlaneClient(self._factory))
+        except BaseException:
+            with self._lock:
+                self._in_flight -= 1
+            raise
+        future.add_done_callback(lambda f: self._done(run_id, f))
+
+    def shutdown(self, wait: bool) -> None:
+        self._executor.shutdown(wait=wait, cancel_futures=not wait)
+
+    def _done(self, run_id: int, future: "Future[RunStatus]") -> None:
+        with self._lock:
+            self._in_flight -= 1
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is None:
+            return
+        logger.error("worker for run %s crashed", run_id, exc_info=exc)
+        fail_if_not_terminal(self._factory, run_id, f"{type(exc).__name__}: {exc}")
+
+
+def run_inline(run_id: int, session_factory: sessionmaker[Session], worker_fn: WorkerFn = run_worker) -> RunStatus:
+    """Claim one QUEUED run and execute it in the current thread (worker CLI)."""
+    with session_scope(session_factory) as s:
+        claim_run(s, run_id)
+    try:
+        worker_fn(run_id, InProcessControlPlaneClient(session_factory))
+    except Exception as exc:
+        logger.exception("worker for run %s crashed", run_id)
+        fail_if_not_terminal(session_factory, run_id, f"{type(exc).__name__}: {exc}")
+    with session_scope(session_factory) as s:
+        return RunStatus(RunService(s).get_run(run_id).status)

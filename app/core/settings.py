@@ -10,6 +10,10 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc"
     local_user: str = "me"
+    dispatcher_enabled: bool = True
+    dispatch_interval_s: float = 1.0
+    max_parallel_runs: int = 2
+    heartbeat_timeout_s: int = 300
 
 
 @lru_cache
