@@ -170,10 +170,13 @@ class GitWorkspace:
         )
         result: dict[str, set[int]] = {}
         current: set[int] | None = None
+        in_header = False  # between `diff --git` and the file's first hunk; later `+++ ` lines are content
         for line in out.split(b"\n"):
             if line.startswith(b"diff --git "):
-                current = None
-            elif line.startswith(b"+++ "):
+                current, in_header = None, True
+            elif in_header and line.startswith(b"@@"):
+                in_header = False
+            if in_header and line.startswith(b"+++ "):
                 # git ends the name with a TAB when it contains a space; a literal TAB in a name is always quoted.
                 target = _unquote(line[4:].removesuffix(b"\t"))
                 current = None if target == b"/dev/null" else result.setdefault(_decode(target[2:]), set())

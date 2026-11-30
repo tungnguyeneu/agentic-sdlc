@@ -1,3 +1,4 @@
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -150,3 +151,26 @@ def test_invalid_repo_config_fails_setup(factory: Any) -> None:
     assert status is RunStatus.FAILED
     assert error.startswith("workspace setup failed: InvalidRepoConfig")
     assert client.names("stage_started") == []
+
+
+def test_heartbeat_continues_during_long_stage(factory: Any) -> None:
+    """A gate command can run for many minutes; the dispatcher must keep seeing heartbeats meanwhile."""
+
+    def slow_gates(stage: Stage, ctx: StageContext) -> GateResult:
+        if stage is Stage.BUILD:
+            time.sleep(0.5)
+        return GateResult(gate=stage.value, passed=True, summary="ok")
+
+    client = RecordingClient()
+    assert (
+        run_worker(1, client, workspace_factory=factory, gate_runner=slow_gates, heartbeat_interval_s=0.05)
+        is RunStatus.DONE
+    )
+    names = [name for name, _ in client.calls]
+    build_started = next(i for i, (n, a) in enumerate(client.calls) if n == "stage_started" and a[1] is Stage.BUILD)
+    build_finished = next(
+        i for i, (n, a) in enumerate(client.calls) if n == "stage_finished" and a[1].stage is Stage.BUILD
+    )
+    assert names[build_started:build_finished].count("heartbeat") >= 3
+    assert names[-1] == "finish_run"
+    assert "heartbeat" not in names[names.index("finish_run") :]

@@ -95,11 +95,12 @@ def test_recover_on_startup_interrupts_active_only(session_factory: sessionmaker
         svc.transition(escalated, RunStatus.ESCALATED, actor="worker")
         svc.transition(done, RunStatus.DONE, actor="worker")
     with session_scope(session_factory) as s:
-        assert sorted(recover_on_startup(s)) == sorted([running, escalated])
+        assert recover_on_startup(s) == [running]
     with session_scope(session_factory) as s:
         assert _status(s, running) == RunStatus.INTERRUPTED
         assert RunService(s).get_run(running).error == "control plane restarted"
-        assert _status(s, escalated) == RunStatus.INTERRUPTED
+        # ESCALATED: the worker has ended and the run waits for a human; nothing to recover.
+        assert _status(s, escalated) == RunStatus.ESCALATED
         assert _status(s, queued) == RunStatus.QUEUED
         assert _status(s, done) == RunStatus.DONE
 
@@ -117,6 +118,18 @@ def test_recover_stale(session_factory: sessionmaker[Session]) -> None:
         assert run.status == RunStatus.INTERRUPTED
         assert run.error == "heartbeat lost"
         assert _status(s, fresh) == RunStatus.RUNNING
+
+
+def test_recover_stale_leaves_escalated_runs(session_factory: sessionmaker[Session]) -> None:
+    with session_scope(session_factory) as s:
+        rid = _queue(s, _repo(s), T0)
+        claim_run(s, rid, clock=lambda: T0 - timedelta(minutes=10))
+        RunService(s).transition(rid, RunStatus.ESCALATED, actor="worker", error="style: 1 violation(s)")
+    with session_scope(session_factory) as s:
+        assert recover_stale(s, now=T0, stale_after=timedelta(minutes=5)) == []
+    with session_scope(session_factory) as s:
+        run = RunService(s).get_run(rid)
+        assert (run.status, run.error) == (RunStatus.ESCALATED, "style: 1 violation(s)")
 
 
 @pytest.mark.postgres

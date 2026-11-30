@@ -73,18 +73,23 @@ def _start(session: Session, run_id: int, clock: Callable[[], datetime]) -> Run:
     return run
 
 
+# Active runs a worker may still be running. ESCALATED is active (it holds its work item) but its worker has ended:
+# it waits for a human, so the recovery sweeps leave it alone.
+_RECOVERABLE = sorted(ACTIVE - {RunStatus.ESCALATED})
+
+
 def recover_on_startup(session: Session) -> list[int]:
-    """In-process workers die with the control plane: every ACTIVE run becomes INTERRUPTED."""
-    ids = list(session.scalars(select(Run.id).where(Run.status.in_(list(ACTIVE))).order_by(Run.id)))
+    """In-process workers die with the control plane: every run a worker may hold becomes INTERRUPTED."""
+    ids = list(session.scalars(select(Run.id).where(Run.status.in_(_RECOVERABLE)).order_by(Run.id)))
     return _interrupt(session, ids, "control plane restarted")
 
 
 def recover_stale(session: Session, *, now: datetime, stale_after: timedelta) -> list[int]:
-    """ACTIVE runs without a heartbeat for `stale_after` become INTERRUPTED."""
+    """Runs a worker may hold, without a heartbeat for `stale_after`, become INTERRUPTED."""
     last_seen = func.coalesce(Run.heartbeat_at, Run.started_at)
     ids = list(
         session.scalars(
-            select(Run.id).where(Run.status.in_(list(ACTIVE)), last_seen < now - stale_after).order_by(Run.id)
+            select(Run.id).where(Run.status.in_(_RECOVERABLE), last_seen < now - stale_after).order_by(Run.id)
         )
     )
     return _interrupt(session, ids, "heartbeat lost")

@@ -266,7 +266,7 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 ## 10. Run state machine
 `QUEUED → RUNNING(stage) → [AWAITING_APPROVAL | AWAITING_INPUT] → RUNNING → … → PR_OPEN → DONE`
 Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANCELLED`, `INTERRUPTED`
-(control plane restart or lost heartbeat).
+(control plane restart or lost heartbeat; an `ESCALATED` run has no worker and is never swept to `INTERRUPTED`).
 
 ## 11. Workspace, checkpoints, pauses
 - V1: one repository per run in `/workspace`. Worker code (never the agent) runs git for checkpoints and pushes,
@@ -446,3 +446,6 @@ optional_gates: { approve_tests: false, mutation_testing: false }
   first. Diff coverage is measured against the run base. Feedback is a run artifact outside the repository. Defaults:
   retry caps 3 per gate, global budget 6; reaching either ends the run in `ESCALATED`. Report XML may declare a
   DOCTYPE (JaCoCo does); entity declarations and external references stay forbidden.
+- 2026-11-30 (M3 review): the worker heartbeats from a background thread every 30 s while a stage runs, so a long
+  gate command is not mistaken for a dead worker. `ESCALATED` runs (worker ended, waiting for a human) are left alone
+  by the startup and stale-heartbeat sweeps and keep their escalation reason.

@@ -166,3 +166,17 @@ def test_changed_lines_include_committed(tmp_path: Path) -> None:
     ws.stage_all()
     ws.commit_checkpoint("cp")
     assert ws.changed_lines(base) == {"README.md": {1}}
+
+
+def test_changed_lines_content_that_looks_like_a_header(tmp_path: Path) -> None:
+    """An added line `++ i;` shows as `+++ i;` in the diff; it is content, not a file header."""
+    ws, _ = _cloned(tmp_path)
+    app = ws.root / "src/main/java/com/example/App.java"
+    app.write_text("".join(f"line{i}\n" for i in range(1, 9)))
+    ws.stage_all()
+    base = ws.commit_checkpoint("eight lines")
+    lines = app.read_text().splitlines()
+    lines[1], lines[6] = "++ i;", "NEW"
+    app.write_text("\n".join(lines) + "\n")
+    ws.stage_all()
+    assert ws.changed_lines(base) == {"src/main/java/com/example/App.java": {2, 7}}

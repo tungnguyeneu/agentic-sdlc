@@ -10,8 +10,10 @@ and PR stay dummies until M4/M6.
 """
 
 import logging
+import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from app.core.repo_config import RepoConfig, load_repo_config
@@ -24,6 +26,7 @@ from app.worker.client import ControlPlaneClient, JobSpec, StageReport
 from app.workspace.base import Workspace
 
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
+HEARTBEAT_INTERVAL_S = 30.0  # well under the control plane's heartbeat timeout (300 s by default)
 GATE_STAGES: tuple[Stage, ...] = (Stage.BUILD, Stage.STYLE, Stage.COVERAGE, Stage.REVIEW, Stage.SONAR)
 logger = logging.getLogger(__name__)
 
@@ -95,6 +98,27 @@ def _reset(ws: Workspace, checkpoint: str) -> None:
         logger.exception("could not reset workspace to %s", checkpoint)
 
 
+@contextmanager
+def _heartbeating(client: ControlPlaneClient, run_id: int, interval_s: float) -> Iterator[None]:
+    """Heartbeat from a background thread while a stage runs: gate commands and agent sessions take minutes."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(interval_s):
+            try:
+                client.heartbeat(run_id)
+            except Exception:
+                logger.warning("heartbeat for run %s failed", run_id, exc_info=True)
+
+    thread = threading.Thread(target=beat, name=f"heartbeat-{run_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def _cap(config: RepoConfig, stage: Stage) -> int:
     caps: int = getattr(config.retry_caps, stage.value)
     return caps
@@ -110,6 +134,7 @@ def run_worker(
     protected: Sequence[str] = (),
     pack: StackPack | None = None,
     gate_runner: GateRunner | None = None,
+    heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
 ) -> RunStatus:
     """Run every stage from the job's entry stage. Client errors propagate to the launcher.
 
@@ -154,13 +179,14 @@ def run_worker(
         )
         gate_result: GateResult | None = None
         try:
-            if gate_runner is not None and stage in GATE_STAGES:
-                gate_result = gate_runner(stage, ctx)
-                report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
-            else:
-                report = handlers.get(stage, dummy_stage)(ctx)
-            if report.passed:
-                report = _checkpoint(ws, run_id, report, checkpoint, paths)
+            with _heartbeating(client, run_id, heartbeat_interval_s):
+                if gate_runner is not None and stage in GATE_STAGES:
+                    gate_result = gate_runner(stage, ctx)
+                    report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
+                else:
+                    report = handlers.get(stage, dummy_stage)(ctx)
+                if report.passed:
+                    report = _checkpoint(ws, run_id, report, checkpoint, paths)
         except Exception as exc:
             gate_result = None
             report = StageReport(stage=stage, passed=False, summary=_error(exc))
