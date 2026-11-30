@@ -7,11 +7,18 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from app.agents.plan import PlanDoc
+from app.core.states import Stage
 from app.gates.base import GateResult
 
 PLAN_PATH = ".sdlc/plan.json"
 MAX_PLAN_BYTES = 256 * 1024
 MAX_LISTED_ERRORS = 20
+
+
+def plan_protected(stage: Stage) -> tuple[str, ...]:
+    """Only the Plan stage writes the plan: the review judges its acceptance criteria, so later stages may not edit
+    them (core rule for every stack; enforced by the tools and the diff gate)."""
+    return () if stage is Stage.PLAN else (PLAN_PATH,)
 
 
 def _fail(summary: str, details: str = "") -> tuple[GateResult, None]:

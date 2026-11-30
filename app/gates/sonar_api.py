@@ -112,7 +112,21 @@ class SonarClient:
             raise SonarError(f"{endpoint}: unexpected response")
         return data
 
-    def wait_for_task(self, task_id: str, *, timeout_s: float, poll_s: float = 2.0) -> None:
+    def preflight(self) -> None:
+        """The server is up and accepts the token: checked before the scan, so a down server or a revoked token is a
+        stage error, not a failed scan sent back to Implement."""
+        try:
+            status = str(self._get("api/system/status", {})["status"])
+            valid = self._get("api/authentication/validate", {})["valid"]
+        except (KeyError, TypeError):
+            raise SonarError("preflight: unexpected response") from None
+        if status != "UP":
+            raise SonarError(f"server status is {status[:40]}")
+        if valid is not True:
+            raise SonarError("token not valid for the Sonar server")
+
+    def wait_for_task(self, task_id: str, *, timeout_s: float, project_key: str, poll_s: float = 2.0) -> None:
+        """Wait for the analysis task; it must belong to `project_key` (a repo cannot point us at another analysis)."""
         deadline = time.monotonic() + timeout_s
         while True:
             try:
@@ -121,6 +135,9 @@ class SonarClient:
             except (KeyError, TypeError):
                 raise SonarError("api/ce/task: unexpected response") from None
             if status == "SUCCESS":
+                component = str(task.get("componentKey", ""))
+                if component != project_key:
+                    raise SonarError(f"analysis task is for project {component[:100]}, not {project_key}")
                 return
             if status in ("FAILED", "CANCELED"):
                 raise SonarError(f"analysis task {status}: {task.get('errorMessage', '')}".rstrip(": "))
@@ -139,7 +156,8 @@ class SonarClient:
             params = {"componentKeys": project_key, "resolved": "false", "ps": str(PAGE_SIZE), "p": str(page)}
             body = self._get("api/issues/search", self._branch(params, branch))
             try:
-                total = int(body.get("total", 0))
+                paging = body.get("paging")
+                total = int(paging["total"] if isinstance(paging, dict) and "total" in paging else body["total"])
                 raw = body["issues"]
                 paths = _paths(body)
                 for issue in raw:

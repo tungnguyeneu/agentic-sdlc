@@ -47,10 +47,17 @@ def _ctx(ws: GitWorkspace, base: str, threshold: float = 0.9) -> GateContext:
     )
 
 
+SUPPRESSIONS = (("**/*.java", r"NOSONAR"), ("build.gradle", r"\bsonar"))
+
+
 def _scan(script: str | None = None) -> SonarScan:
     default = f"mkdir -p build/sonar .sonar && echo x > .sonar/model.json && printf 'ceTaskId=T1\\n' > {REPORT}"
     argv = ("sh", "-c", script or default)
-    return SonarScan(gate=GateSpec(argv=argv, reports=(REPORT,), timeout_s=30), scan_outputs=(".sonar", ".scannerwork"))
+    return SonarScan(
+        gate=GateSpec(argv=argv, reports=(REPORT,), timeout_s=30),
+        scan_outputs=(".sonar", ".scannerwork"),
+        suppressions=SUPPRESSIONS,
+    )
 
 
 def _server(
@@ -60,8 +67,12 @@ def _server(
         path = request.url.path.removeprefix("/")
         if path in overrides:
             return overrides[path](request)
+        if path == "api/system/status":
+            return httpx.Response(200, json={"status": "UP"})
+        if path == "api/authentication/validate":
+            return httpx.Response(200, json={"valid": True})
         if path == "api/ce/task":
-            return httpx.Response(200, json={"task": {"status": "SUCCESS"}})
+            return httpx.Response(200, json={"task": {"status": "SUCCESS", "componentKey": "k"}})
         if path == "api/issues/search":
             body = issues or []
             return httpx.Response(200, json={"total": len(body), "issues": body, "components": []})
@@ -193,3 +204,42 @@ def test_sonar_lock_serializes(tmp_path: Path) -> None:
     busy = pytest.raises(SonarError, match="sonar lock busy after 0.2s")
     with repo_lock(lock, timeout_s=5), busy, repo_lock(lock, timeout_s=0.2, poll_s=0.05):
         pass
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"api/system/status": lambda r: httpx.Response(200, json={"status": "DOWN"})}, "server status is DOWN"),
+        ({"api/authentication/validate": lambda r: httpx.Response(200, json={"valid": False})}, "token not valid"),
+    ],
+)
+def test_sonar_gate_preflight_errors_before_scan(ws: GitWorkspace, tmp_path: Path, override: Any, message: str) -> None:
+    """A down server or a bad token is a stage error before the scan, never a scan failure sent to Implement."""
+    marker = tmp_path / "scanned"
+    with pytest.raises(SonarError, match=message):
+        _gate(ws, _change(ws), _server(**override), tmp_path, scan=_scan(f"touch {marker}"))
+    assert not marker.exists()
+
+
+def test_sonar_gate_rejects_new_suppressions(ws: GitWorkspace, tmp_path: Path) -> None:
+    base = ws.head()
+    app = ws.root / APP
+    app.write_text(app.read_text() + "int x = 1; // NOSONAR\n")  # line 4
+    (ws.root / "build.gradle").write_text("sonar { properties { property 'sonar.exclusions', 'src/**' } }\n")
+    ws.stage_all()
+    ws.commit_checkpoint("implement")
+    marker = tmp_path / "scanned"
+    result, _, _ = _gate(ws, base, _server(), tmp_path, scan=_scan(f"touch {marker}"))
+    assert (result.passed, result.summary) == (False, "sonar: 2 suppression(s) or Sonar setting(s) on changed lines")
+    assert f"- {APP}:4: int x = 1; // NOSONAR" in result.feedback_md
+    assert "- build.gradle:1: sonar { properties" in result.feedback_md
+    assert not marker.exists()
+
+
+def test_sonar_gate_ignores_unchanged_suppressions(ws: GitWorkspace, tmp_path: Path) -> None:
+    app = ws.root / APP
+    app.write_text(app.read_text() + "int x = 1; // NOSONAR\n")
+    ws.stage_all()
+    ws.commit_checkpoint("base")
+    result, _, _ = _gate(ws, _change(ws), _server(), tmp_path)
+    assert result.passed

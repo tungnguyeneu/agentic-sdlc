@@ -214,10 +214,18 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 - **Java scan (Gradle).** `./gradlew -I <our init script> … test jacocoTestReport sonar`. The init script applies the
   pinned SonarQube plugin only when the repo has none (as CI would use the repo's own) and sets the token from the
   file. Server URL, project key and the JaCoCo report path go as `-Dsonar.*` system properties, which win over the
-  repo's build, so a repo cannot redirect the scan (or the token) to another server. Maven scans are not supported yet
+  repo's declarative settings (`sonar {}` block, `systemProp` in `gradle.properties`). They do not stop the repo's
+  build code: it runs in the same Gradle process as the init script and can read the token file or change the
+  scanner's properties (V1 has no sandbox, §12.1; post-PoC direction in §16). Maven scans are not supported yet
   (§16). The scanner's working directories in the repo root (`.sonar`, `.scannerwork`) are deleted after the scan.
+- **Before the scan:** worker code checks that the server is `UP` and accepts the token (`api/system/status`,
+  `api/authentication/validate`); either failing is a stage error, so a down server or a revoked token never loops
+  back to Implement. Changed lines that silence Sonar fail the gate without a scan: suppression markers in code and
+  any Sonar setting in a build file (Java: `NOSONAR`, `@SuppressWarnings` with `all` / `java:` / `squid:` rules,
+  `sonar` text in `build.gradle*` / `pom.xml`; patterns from the stack pack).
 - **Gate rule (plain code):** after the scan, worker code waits for the server's background task (task id from
-  `report-task.txt`; only `ceTaskId` is read and validated, never a URL from the file), reads open issues for the
+  `report-task.txt`; only `ceTaskId` is read and validated, never a URL from the file; the task must belong to the
+  configured project key), reads open issues for the
   analysed branch through `api/issues/search` (up to 10,000), and keeps those located on the run's changed lines (the
   same changed-line set as the coverage gate). File-level issues count when the file was added by the run. All types
   and severities count; resolved issues (accepted, false positive) do not. Any kept issue fails the gate, and the
@@ -226,8 +234,9 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 - **Security hotspots** on changed lines do not fail the gate (reviewing a hotspot is a human decision); they are
   stored as `sonar-hotspots-N.md` for the pre-PR approval. Analysis tokens cannot read hotspots (HTTP 403): the gate
   then logs a warning; a user token of a bot user can.
-- Sonar runs one scan at a time per target repo (a `flock` on a file in the repo's cache directory, held from the scan
-  until the issues are read), so results are read before another run overwrites them.
+- Sonar runs one scan at a time per Sonar project (a `flock` on a file keyed on the server URL and project key, held
+  from the scan until the issues are read), so results are read before another run overwrites them, even when two
+  clones of the same repository share a project key.
 - **Coverage parity:** Sonar does not measure coverage; it imports the report the coverage gate already reads
   (Java: JaCoCo XML through `sonar.coverage.jacoco.xmlReportPaths`, path from the stack pack). The coverage gate
   stays (it runs earlier, offline, and gives line-level feedback) and its threshold must be at or above the quality
@@ -342,7 +351,8 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
 
 ### 12.1 V1 (proof of concept): no sandbox
 - The agent and its tools run in the worker process, as the same user, inside the worker container. **The agent can
-  read anything the worker can, including the LLM key and the Git write token.**
+  read anything the worker can, including the LLM key, the Git write token and the Sonar token.** So can the repo's
+  build code, which the gates run (e.g. a `build.gradle` the implementer edited reading the Sonar token file).
 - Accepted for the PoC only because:
   - V1 runs only on the sample repository and on non-sensitive repositories;
   - Gitea branch protection on `main` / `master` and release branches, with the platform's bot user not allowed
@@ -444,6 +454,8 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
 ## 16. Open questions
 - Sonar parity: can the team's quality profile be exported? Which SonarQube version does CI use (pin the local
   analyzer close to it)?
+- Sonar scan without repo build code holding the token (post-PoC, with the sandbox): e.g. build in the sandbox, then
+  run the standalone scanner from worker code on the compiled classes with `-Dproject.settings=<our file>`.
 - Sonar for Maven repositories: how the token reaches the Maven scanner without an environment variable, a
   command-line argument or a second copy of the secret (Gradle is solved by an init script that reads the file).
 - Later: automated "dependency declarations only" check for Gradle (Groovy / Kotlin DSL), Maven, Python, npm.
@@ -523,9 +535,13 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
   information. One fresh retry when no review is submitted, then the stage fails.
 - 2026-11-30 (M5): the Sonar server needs a token on Community too (Force user authentication stays on), read from
   `SDLC_SONAR_TOKEN_FILE` at gate time; supersedes "Sonar scan needs no token". Gradle gets it through our init script
-  (file path, not value); server URL, project key and report path are `-D` properties so a repo cannot redirect the
-  scan. Maven scans are deferred. Only `ceTaskId` is read from `report-task.txt`. Server failures are stage errors;
+  (file path, not value); server URL, project key and report path are `-D` properties, which beat the repo's
+  declarative settings (not its build code, §12.1). Maven scans are deferred. Only `ceTaskId` is read from `report-task.txt`. Server failures are stage errors;
   scan failures and issues on changed lines are gate failures. Hotspots are an artifact, never a failure.
 - 2026-11-30 (M5): optional branch coverage (`coverage.branches`) with Sonar's formula; a coverage threshold below
   Sonar's `new_coverage` condition is a warning. Failure triage is opt-in and applies to build-gate failures only:
   `impl_bug` loops, anything else escalates.
+- 2026-11-30 (M5 review): Sonar preflight (server `UP`, token valid) before the scan, so server and token problems are
+  stage errors; new suppressions and build-file Sonar settings on changed lines fail the Sonar gate (patterns from the
+  stack pack); the CE task must belong to the configured project; the Sonar lock is keyed on server URL + project key.
+  `.sdlc/plan.json` is protected after the Plan stage (core rule), and Review fails when there is no valid plan.

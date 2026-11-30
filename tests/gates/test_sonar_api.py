@@ -27,9 +27,9 @@ def test_wait_for_task_polls_until_success() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return _json({"task": {"id": "T1", "status": next(statuses)}})
+        return _json({"task": {"id": "T1", "status": next(statuses), "componentKey": "k"}})
 
-    _client(handler).wait_for_task("T1", timeout_s=5, poll_s=0)
+    _client(handler).wait_for_task("T1", timeout_s=5, poll_s=0, project_key="k")
     assert len(seen) == 3
     assert seen[0].url.path == "/api/ce/task" and seen[0].url.params["id"] == "T1"
 
@@ -37,10 +37,10 @@ def test_wait_for_task_polls_until_success() -> None:
 def test_wait_for_task_failed_and_timeout() -> None:
     failed = _client(lambda r: _json({"task": {"status": "FAILED", "errorMessage": "boom"}}))
     with pytest.raises(SonarError, match="analysis task FAILED: boom"):
-        failed.wait_for_task("T1", timeout_s=5, poll_s=0)
+        failed.wait_for_task("T1", timeout_s=5, poll_s=0, project_key="k")
     pending = _client(lambda r: _json({"task": {"status": "PENDING"}}))
     with pytest.raises(SonarError, match="analysis task still PENDING after 0.05s"):
-        pending.wait_for_task("T1", timeout_s=0.05, poll_s=0.01)
+        pending.wait_for_task("T1", timeout_s=0.05, poll_s=0.01, project_key="k")
 
 
 def test_open_issues_maps_paths_from_components() -> None:
@@ -144,3 +144,39 @@ def test_bearer_header_and_branch_param() -> None:
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in seen)
     assert [r.url.params["branch"] for r in seen] == ["agent/wi-1", "agent/wi-1"]
     assert seen[0].url.params["componentKeys"] == "k" and seen[1].url.params["projectKey"] == "k"
+
+
+def test_preflight_checks_status_and_token() -> None:
+    def server(status: str, valid: bool) -> SonarClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/system/status":
+                return _json({"status": status})
+            assert request.url.path == "/api/authentication/validate"
+            return _json({"valid": valid})
+
+        return _client(handler)
+
+    server("UP", True).preflight()
+    with pytest.raises(SonarError, match="server status is DOWN"):
+        server("DOWN", True).preflight()
+    with pytest.raises(SonarError, match="token not valid"):
+        server("UP", False).preflight()
+    with pytest.raises(SonarError, match="api/system/status: HTTP 503"):
+        _client(lambda r: _json({}, 503)).preflight()
+
+
+def test_wait_for_task_rejects_other_project() -> None:
+    other = _client(lambda r: _json({"task": {"status": "SUCCESS", "componentKey": "other"}}))
+    with pytest.raises(SonarError, match="analysis task is for project other, not k"):
+        other.wait_for_task("T1", timeout_s=5, poll_s=0, project_key="k")
+    ours = _client(lambda r: _json({"task": {"status": "SUCCESS", "componentKey": "k"}}))
+    ours.wait_for_task("T1", timeout_s=5, poll_s=0, project_key="k")
+
+
+def test_open_issues_total_from_paging_or_error() -> None:
+    issue = {"key": "I", "rule": "r", "message": "m", "component": "k:A.java", "line": 1}
+    paged = _client(lambda r: _json({"paging": {"total": 1}, "issues": [issue], "components": []}))
+    assert paged.open_issues("k", None)[1] == 1
+    missing = _client(lambda r: _json({"issues": [issue], "components": []}))
+    with pytest.raises(SonarError, match="api/issues/search: unexpected response"):
+        missing.open_issues("k", None)

@@ -340,3 +340,17 @@ def test_review_profile_bound_read_only(tmp_path: Path) -> None:
     assert profile.criteria_ids == ("AC-1", "AC-2")
     assert profile.review_output is not None and profile.review_output.endswith("review-3-1.json")
     assert not Path(profile.review_output).is_relative_to(tmp_path / "repo")
+
+
+def test_review_stage_fails_closed_without_plan(tmp_path: Path) -> None:
+    runner = ReviewRunner({"summary": "fine", "criteria": [], "findings": []})
+    report = make_agent_handlers(_deps(runner))[Stage.REVIEW](_ctx(tmp_path, Stage.REVIEW))
+    assert isinstance(report, StageReport)
+    assert (report.passed, report.summary) == (False, "review: no valid plan to judge (plan: .sdlc/plan.json missing)")
+    assert runner.calls == []
+
+
+def test_implementer_profile_protects_plan(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    make_agent_handlers(_deps(runner))[Stage.IMPLEMENT](_ctx(tmp_path, Stage.IMPLEMENT))
+    assert PLAN_PATH in runner.calls[0][0].protected

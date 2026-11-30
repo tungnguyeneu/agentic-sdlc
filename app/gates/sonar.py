@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, _fail, _output_section, run_gate_command
+from app.gates.paths import glob_match
 from app.gates.process import CommandResult
 from app.gates.reports.xmlsafe import ReportRejected
 from app.gates.sonar_api import MAX_PAGES, PAGE_SIZE, SonarClient, SonarError, SonarHotspot, SonarIssue
@@ -55,8 +56,9 @@ def issues_on_changed_lines(
                 kept.append(issue)
             continue
         lines = changed.get(issue.path, set())
-        end = issue.end_line if issue.end_line is not None else issue.start_line
-        if any(n in lines for n in range(issue.start_line, end + 1)):
+        start = issue.start_line
+        end = issue.end_line if issue.end_line is not None else start
+        if any(start <= n <= end for n in lines):  # never iterate the server's range: it is untrusted
             kept.append(issue)
     return kept
 
@@ -85,6 +87,37 @@ def sonar_verdict(kept: Sequence[SonarIssue], total: int, gate_status: str) -> G
         lines.append(f"... and {len(kept) - MAX_FEEDBACK_ITEMS} more")
     summary = f"sonar: {len(kept)} issue(s) on changed lines"
     body = "Sonar reports these open issues on lines this run changed:\n\n" + "\n".join(lines) + "\n"
+    return GateResult(gate="sonar", passed=False, summary=summary, feedback_md=f"## Sonar\n\n{body}")
+
+
+def find_suppressions(ctx: GateContext, patterns: Sequence[tuple[str, str]]) -> list[tuple[str, int, str]]:
+    """Changed lines that silence Sonar: suppression markers in code, Sonar settings in build files. They would make
+    the gate pass without fixing anything, so they fail it."""
+    if not patterns:
+        return []
+    found: list[tuple[str, int, str]] = []
+    for path, numbers in sorted(ctx.workspace.changed_lines(ctx.base_sha).items()):
+        rules = [re.compile(rx) for glob, rx in patterns if glob_match(path, glob)]
+        file = ctx.workspace.root / path
+        if not rules or file.is_symlink() or not file.is_file():
+            continue
+        lines = file.read_bytes().decode("utf-8", "replace").splitlines()
+        for number in sorted(numbers):
+            text = lines[number - 1] if 0 < number <= len(lines) else ""
+            if any(rule.search(text) for rule in rules):
+                found.append((path, number, text.strip()[:200]))
+    return found
+
+
+def suppression_verdict(found: Sequence[tuple[str, int, str]]) -> GateResult:
+    summary = f"sonar: {len(found)} suppression(s) or Sonar setting(s) on changed lines"
+    lines = [f"- {path}:{number}: {text}" for path, number, text in found[:MAX_FEEDBACK_ITEMS]]
+    if len(found) > MAX_FEEDBACK_ITEMS:
+        lines.append(f"... and {len(found) - MAX_FEEDBACK_ITEMS} more")
+    body = (
+        "These changed lines suppress Sonar issues or change Sonar settings. Remove them and fix the underlying "
+        "issues instead:\n\n" + "\n".join(lines) + "\n"
+    )
     return GateResult(gate="sonar", passed=False, summary=summary, feedback_md=f"## Sonar\n\n{body}")
 
 
@@ -138,8 +171,9 @@ def run_sonar_gate(
 ) -> GateResult:
     """Scan, wait for the server's analysis, read open issues and judge those on the run's changed lines.
 
-    A scan that fails or leaves no `report-task.txt` is a gate failure (feedback for Implement). The server failing
-    to answer raises `SonarError`: a stage error, not feedback."""
+    New suppressions on changed lines fail the gate before any scan. A scan that fails or leaves no `report-task.txt`
+    is a gate failure (feedback for Implement). The server being down, rejecting the token (checked before the scan)
+    or failing to answer raises `SonarError`: a stage error, not feedback."""
 
     def verdict(gate_ctx: GateContext, result: CommandResult, reports: list[Path], refs: tuple[str, ...]) -> GateResult:
         if result.exit_code != 0:
@@ -149,7 +183,7 @@ def run_sonar_gate(
         if not reports:
             return _fail("sonar", "no report-task.txt found", "Sonar", _output_section(result), refs)
         task_id = parse_report_task(reports[0])
-        api.wait_for_task(task_id, timeout_s=task_timeout_s)
+        api.wait_for_task(task_id, timeout_s=task_timeout_s, project_key=project_key)
         issues, total = api.open_issues(project_key, branch)
         status, new_coverage = api.quality_gate(project_key, branch)
         changed = gate_ctx.workspace.changed_lines(gate_ctx.base_sha)
@@ -166,7 +200,10 @@ def run_sonar_gate(
             )
         return replace(sonar_verdict(issues_on_changed_lines(issues, changed, added), total, status), report_refs=refs)
 
+    if suppressions := find_suppressions(ctx, scan.suppressions):
+        return suppression_verdict(suppressions)
     with repo_lock(lock_path, timeout_s=lock_timeout_s):
+        api.preflight()
         try:
             return run_gate_command("sonar", "Sonar", replace(ctx, spec=scan.gate), verdict)
         finally:

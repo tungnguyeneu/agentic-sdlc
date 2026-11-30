@@ -8,6 +8,14 @@ from app.stacks.base import GateName, GateSpec, SonarScan
 SONAR_INIT_SCRIPT = Path(__file__).parent / "resources" / "sonar-init.gradle"
 SONAR_REPORT_TASK = "build/sonar/report-task.txt"
 SONAR_SCAN_OUTPUTS = (".sonar", ".scannerwork")
+_SONAR_SETTING = r"(?i)sonar"
+SONAR_SUPPRESSIONS: tuple[tuple[str, str], ...] = (
+    ("**/*.java", r"NOSONAR"),
+    ("**/*.java", r'@SuppressWarnings\s*\([^)]*"(?:all|java:[^"]*|squid:[^"]*)"'),
+    ("build.gradle", _SONAR_SETTING),
+    ("build.gradle.kts", _SONAR_SETTING),
+    ("pom.xml", _SONAR_SETTING),
+)
 
 BASE_ALLOWED = (".sdlc/**",)
 
@@ -147,7 +155,7 @@ class JavaPack:
             "sonar",
         )
         gate = GateSpec(argv=argv, reports=(SONAR_REPORT_TASK,), timeout_s=self._timeout_s)
-        return SonarScan(gate=gate, scan_outputs=SONAR_SCAN_OUTPUTS)
+        return SonarScan(gate=gate, scan_outputs=SONAR_SCAN_OUTPUTS, suppressions=SONAR_SUPPRESSIONS)
 
     def env(self, build_tool: str, cache_dir: Path) -> dict[str, str]:
         self._check(build_tool)

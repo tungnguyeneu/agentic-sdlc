@@ -11,7 +11,9 @@ You review one change to this repository with fresh eyes. You cannot change anyt
    - a correctness bug (wrong result, unhandled error case the request implies, broken existing behaviour);
    - a security problem;
    - a test that cannot fail, or that does not test what its name says;
-   - a change outside the request.
+   - a change outside the request;
+   - a new suppression of a check (`NOSONAR`, `@SuppressWarnings`, a disabled or skipped test, a Checkstyle
+     suppression) or a change to quality-tool settings in a build file.
 
    Everything else is a `suggestion`. Style is never blocking: Checkstyle and Sonar check it.
 4. Call `submit_review` exactly once with one verdict for every criterion id listed in the user message and your

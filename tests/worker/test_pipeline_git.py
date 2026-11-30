@@ -119,3 +119,22 @@ def test_no_build_file_flag_without_change(tmp_path: Path) -> None:
     client, factory, _repo = _setup(tmp_path)
     assert run_worker(1, client, workspace_factory=factory, pack=JavaPack()) is RunStatus.DONE  # type: ignore[arg-type]
     assert not [a for a in client.names("put_artifact") if a[1].startswith("build-files")]
+
+
+def _edit_plan(ctx: StageContext) -> StageReport:
+    path = ctx.workspace.root / ".sdlc" / "plan.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("{}\n")
+    return StageReport(stage=ctx.stage, passed=True)
+
+
+def test_plan_file_protected_after_plan_stage(tmp_path: Path) -> None:
+    """The review judges the approved plan's criteria: later stages may not rewrite `.sdlc/plan.json`."""
+    client, factory, repo = _setup(tmp_path)
+    status = run_worker(1, client, workspace_factory=factory, handlers={Stage.IMPLEMENT: _edit_plan})  # type: ignore[arg-type]
+    assert status is RunStatus.FAILED
+    last = _reports(client)[-1]
+    assert last.stage is Stage.IMPLEMENT
+    assert last.summary is not None and "protected: .sdlc/plan.json" in last.summary
+    client, factory, repo = _setup(tmp_path / "b")
+    assert run_worker(1, client, workspace_factory=factory, handlers={Stage.PLAN: _edit_plan}) is RunStatus.DONE  # type: ignore[arg-type]

@@ -89,3 +89,13 @@ def test_hotspots_on_changed_lines() -> None:
     body = hotspots_md(kept)
     assert body.startswith("# Security hotspots on changed lines\n")
     assert f"- {A}:12: hard-coded password [java:S2068]" in body
+
+
+def test_issue_filter_huge_end_line_is_fast() -> None:
+    import time
+
+    start = time.monotonic()
+    kept = issues_on_changed_lines([_issue(start=1, end=2_000_000_000)], {A: {5}}, set())
+    assert len(kept) == 1
+    assert issues_on_changed_lines([_issue(start=6, end=200_000_000)], {A: {5}}, set()) == []
+    assert time.monotonic() - start < 1

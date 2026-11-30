@@ -171,3 +171,26 @@ def test_sonar_init_script_ships() -> None:
     assert "sonarqube-gradle-plugin:7.6.0.18749" in text
     assert "sdlcSonarTokenFile" in text and "sdlcSonarApply" in text
     assert "withPlugin('org.sonarqube')" in text
+
+
+def test_sonar_scan_suppression_patterns(tmp_path: Path) -> None:
+    import re
+
+    from app.gates.paths import glob_match
+
+    (tmp_path / "build.gradle").write_text("")
+    scan = PACK.sonar_scan("gradle", tmp_path, host_url="h", project_key="k", token_file=Path("/t"), branch=None)
+
+    def hit(path: str, line: str) -> bool:
+        return any(glob_match(path, glob) and re.search(rx, line) for glob, rx in scan.suppressions)
+
+    java = "src/main/java/com/example/App.java"
+    assert hit(java, "int x; // NOSONAR")
+    assert hit(java, '@SuppressWarnings("java:S1764")')
+    assert hit(java, '@SuppressWarnings({"unchecked", "squid:S00112"})')
+    assert hit(java, '@SuppressWarnings("all")')
+    assert not hit(java, '@SuppressWarnings("unchecked")')
+    assert hit("build.gradle", "sonar { properties { property 'sonar.exclusions', 'src/**' } }")
+    assert hit("build.gradle.kts", 'id("org.sonarqube")')
+    assert hit("pom.xml", "<sonar.skip>true</sonar.skip>")
+    assert not hit("build.gradle", "implementation 'org.example:lib:1.0'")

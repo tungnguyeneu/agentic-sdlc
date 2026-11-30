@@ -25,6 +25,7 @@ from app.core.states import RunStatus, Stage, stages_from
 from app.gates.base import GateResult
 from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
+from app.gates.plan import plan_protected
 from app.stacks.base import StackPack
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
 from app.workspace.base import Workspace
@@ -90,7 +91,7 @@ class _Paths:
         return self.pack.allowlist(stage) if self.pack else DEFAULT_ALLOWED
 
     def protected_for(self, stage: Stage) -> Sequence[str]:
-        return (*self.protected, *(self.pack.protected(stage) if self.pack else ()))
+        return (*self.protected, *plan_protected(stage), *(self.pack.protected(stage) if self.pack else ()))
 
     @property
     def ignorable(self) -> Sequence[str]:

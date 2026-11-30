@@ -4,6 +4,7 @@ Review is an agent stage (a handler); without agents it passes here as skipped. 
 `SDLC_SONAR_URL` is unset.
 """
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -65,6 +66,12 @@ def _gate_context(
     )
 
 
+def sonar_lock_path(work_dir: Path, sonar_url: str, project_key: str) -> Path:
+    """One lock per Sonar project on one server: the analysis read after a scan is per project, whatever the clone."""
+    digest = hashlib.sha256(f"{sonar_url.rstrip('/')}\n{project_key}".encode()).hexdigest()[:32]
+    return work_dir / "sonar-locks" / f"{digest}.lock"
+
+
 def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: Path) -> GateResult:
     assert settings.sonar_url is not None
     token_file = settings.sonar_token_file
@@ -91,7 +98,7 @@ def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: 
             project_key=project_key,
             branch=branch,
             task_timeout_s=settings.sonar_task_timeout_s,
-            lock_path=repo_cache_dir(work_dir, ctx.job.repository_url) / "sonar.lock",
+            lock_path=sonar_lock_path(work_dir, settings.sonar_url, project_key),
             lock_timeout_s=settings.build_timeout_s,
             on_hotspots=lambda md: ctx.client.put_artifact(run_id, f"sonar-hotspots-{ctx.attempt}.md", md.encode()),
             on_warning=lambda text: ctx.client.log(run_id, Stage.SONAR, "warning", text),

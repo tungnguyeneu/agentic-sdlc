@@ -17,7 +17,7 @@ from app.agents.profiles import load_profile
 from app.agents.review import ReviewDoc
 from app.core.states import Stage
 from app.gates.base import GateResult
-from app.gates.plan import PLAN_PATH, check_plan
+from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.gates.process import CommandResult
 from app.gates.review import review_verdict
 from app.stacks.base import StackPack
@@ -77,7 +77,7 @@ def _run_agent(
     commands = deps.pack.agent_commands(deps.build_tool(ctx)) if "run_command" in profile.tools else ()
     profile = profile.bind(
         writable=deps.pack.allowlist(ctx.stage),
-        protected=deps.pack.protected(ctx.stage),
+        protected=(*plan_protected(ctx.stage), *deps.pack.protected(ctx.stage)),
         commands=commands,
         review_output=str(review_output) if review_output is not None else None,
         criteria_ids=tuple(criteria_ids),
@@ -231,8 +231,12 @@ def _read_review(path: Path) -> ReviewDoc | None:
 
 def _review_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
-        _gate, plan = check_plan(ctx.workspace.root)
-        criteria_ids = [c.id for c in plan.acceptance_criteria] if plan is not None else []
+        plan_gate, plan = check_plan(ctx.workspace.root)
+        if plan is None:  # fail closed: without the plan there are no criteria to judge
+            return StageReport(
+                stage=ctx.stage, passed=False, summary=f"review: no valid plan to judge ({plan_gate.summary})"
+            )
+        criteria_ids = [c.id for c in plan.acceptance_criteria]
         diff, truncated = ctx.workspace.diff_text(ctx.base_sha, max_chars=MAX_REVIEW_DIFF_CHARS)
         prompt = review_prompt(ctx, diff, truncated, criteria_ids)
         usage: _Usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}

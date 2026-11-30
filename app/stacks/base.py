@@ -20,6 +20,9 @@ class GateSpec:
 class SonarScan:
     gate: GateSpec  # the scan command; reports: the scanner's report-task.txt
     scan_outputs: tuple[str, ...]  # repo-root directories the scanner leaves behind, deleted after the scan
+    # (path glob, regex) pairs: a changed line matching one silences Sonar (a suppression marker in code, Sonar
+    # settings in a build file) and fails the gate
+    suppressions: tuple[tuple[str, str], ...] = ()
 
 
 class StackPack(Protocol):
