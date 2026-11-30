@@ -1,6 +1,7 @@
 """Test helpers: build bare repositories with plain git (isolated from the user's git config)."""
 
 import os
+import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -40,6 +41,18 @@ def make_remote(tmp: Path, files: Mapping[str, str], *, branch: str = "main", ex
         path.write_text(content)
         if rel in executable:
             path.chmod(0o755)
+    run_git(["add", "-A"], work)
+    run_git(["commit", "-q", "-m", "seed"], work)
+    bare = tmp / "remote.git"
+    run_git(["clone", "-q", "--bare", str(work), str(bare)], tmp)
+    return f"file://{bare}"
+
+
+def make_remote_from_dir(tmp: Path, src_dir: Path, *, branch: str = "main") -> str:
+    """A bare repository with one commit of `src_dir` (its .gitignore applies; build outputs are left out)."""
+    work = tmp / "seed"
+    shutil.copytree(src_dir, work, ignore=shutil.ignore_patterns("build", ".gradle", "target"))
+    run_git(["init", "-q", "-b", branch], work)
     run_git(["add", "-A"], work)
     run_git(["commit", "-q", "-m", "seed"], work)
     bare = tmp / "remote.git"

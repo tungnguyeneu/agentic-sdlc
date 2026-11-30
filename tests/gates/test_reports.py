@@ -85,6 +85,15 @@ def test_jacoco_lines() -> None:
     }
 
 
+def test_jacoco_with_doctype(tmp_path: Path) -> None:
+    """Real JaCoCo reports declare a DTD by public id; the declaration is allowed, entities are not."""
+    report = tmp_path / "jacoco.xml"
+    body = (FIXTURES / "jacoco" / "report.xml").read_text().split("\n", 1)[1]
+    header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    report.write_text(f'{header}<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">{body}')
+    assert parse_jacoco(report)["com/example/sub/Util.java"] == {4: True}
+
+
 def test_rejects_entity_expansion() -> None:
     with pytest.raises(ReportRejected):
         parse_junit([FIXTURES / "xml" / "billion_laughs.xml"])

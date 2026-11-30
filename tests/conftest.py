@@ -55,3 +55,24 @@ def pg_url() -> Iterator[str]:
         with admin.begin() as c:
             c.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         admin.dispose()
+
+
+JAVA_TESTS_CACHE = REPO_ROOT / ".cache" / "java-tests"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Java end-to-end tests are slow and need the network: they run only with SDLC_JAVA_TESTS=1."""
+    if os.environ.get("SDLC_JAVA_TESTS") == "1":
+        return
+    skip = pytest.mark.skip(reason="set SDLC_JAVA_TESTS=1 to run the Java end-to-end tests")
+    for item in items:
+        if "java" in item.keywords:
+            item.add_marker(skip)
+
+
+@pytest.fixture(scope="session")
+def java_build_cache() -> Path:
+    """One Gradle cache for the whole session (`<repo>/.cache/java-tests`, git-ignored), so dependencies and the
+    Gradle distribution download once."""
+    JAVA_TESTS_CACHE.mkdir(parents=True, exist_ok=True)
+    return JAVA_TESTS_CACHE

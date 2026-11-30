@@ -1,4 +1,8 @@
-"""Safe XML loading for untrusted reports: size limit first, then `defusedxml` (no DTD, no entities)."""
+"""Safe XML loading for untrusted reports: size limit first, then `defusedxml`.
+
+A DOCTYPE declaration is allowed (JaCoCo writes one, by public id; it is never loaded). Entity declarations and
+external references are forbidden, which stops entity expansion and external entities.
+"""
 
 from pathlib import Path
 from xml.etree.ElementTree import Element, ParseError
@@ -22,7 +26,7 @@ def parse_xml(path: Path) -> Element:
     if size > MAX_REPORT_BYTES:
         raise ReportRejected(f"{path.name}: too large ({size} bytes > {MAX_REPORT_BYTES})")
     try:
-        tree = DefusedET.parse(path, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        tree = DefusedET.parse(path, forbid_dtd=False, forbid_entities=True, forbid_external=True)
     except DefusedXmlException as exc:
         raise ReportRejected(f"{path.name}: forbidden XML construct ({type(exc).__name__})") from exc
     except (ParseError, OSError, ValueError) as exc:
