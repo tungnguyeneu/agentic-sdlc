@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from app.core.validation import validate_branch_name, validate_repo_url
+from app.workspace.askpass import write_askpass
 from app.workspace.base import ChangedPath
 from app.workspace.gitcmd import git
 
@@ -23,6 +24,29 @@ class GitWorkspace:
 
     def _git(self, *args: str, check: bool = True) -> bytes:
         return git(list(args), cwd=self._root, home=self._state, check=check).stdout
+
+    def squash(self, onto: str, message: str) -> str:
+        """Replace the commits after `onto` with one commit (architecture §11: squash before push)."""
+        self._git("reset", "--quiet", "--soft", onto)
+        return self.commit_checkpoint(message)
+
+    def push(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> None:
+        """Push HEAD to `branch` on `url`. No force. The token, if any, is read from a file by GIT_ASKPASS."""
+        validate_repo_url(url)
+        validate_branch_name(branch)
+        extra_env: dict[str, str] | None = None
+        if token_file is not None:
+            extra_env = {
+                "GIT_ASKPASS": str(write_askpass(self._state)),
+                "SDLC_GIT_USERNAME": username or "",
+                "SDLC_GIT_TOKEN_FILE": str(token_file),
+            }
+        git(
+            ["push", "--quiet", "--", url, f"HEAD:refs/heads/{branch}"],
+            cwd=self._root,
+            home=self._state,
+            extra_env=extra_env,
+        )
 
     def clone(self, url: str, base_branch: str) -> str:
         validate_repo_url(url)
