@@ -7,8 +7,12 @@ Review is an agent stage (a handler); without agents it passes here as skipped. 
 from collections.abc import Callable
 from pathlib import Path
 
+from openhands.sdk.llm import LLM
+
+from app.agents.base import AgentUsage
 from app.agents.openhands.runner import OpenHandsRunner
 from app.agents.secrets import read_secret_file
+from app.agents.triage import MAX_TRIAGE_DIFF_CHARS, Triage, classify_failure
 from app.core.repo_config import default_project_key
 from app.core.settings import Settings
 from app.core.states import Stage
@@ -19,7 +23,7 @@ from app.gates.red import red_baseline, run_red_gate
 from app.gates.sonar import run_sonar_gate
 from app.gates.sonar_api import SonarClient
 from app.stacks.base import GateName, StackPack
-from app.worker.pipeline import GateRunner, StageContext
+from app.worker.pipeline import GateRunner, StageContext, TriageFn
 from app.worker.workspaces import repo_cache_dir
 
 _GATES: dict[Stage, tuple[GateName, Callable[[GateContext], GateResult]]] = {
@@ -179,3 +183,29 @@ def make_runner_factory(
         )
 
     return make
+
+
+def make_triage(settings: Settings) -> TriageFn | None:
+    """Failure triage on a failed build gate (opt-in per repository); None while agent stages are off."""
+    if settings.llm_model is None:
+        return None
+    model = settings.llm_model
+
+    def triage(ctx: StageContext, gate: GateResult) -> tuple[Triage | None, AgentUsage]:
+        per_mtok = 1_000_000
+        llm = LLM(
+            model=model,
+            api_key=read_secret_file(settings.llm_api_key_file),
+            base_url=settings.llm_base_url,
+            usage_id="sdlc-triage",
+            input_cost_per_token=None
+            if settings.llm_input_cost_per_mtok is None
+            else settings.llm_input_cost_per_mtok / per_mtok,
+            output_cost_per_token=None
+            if settings.llm_output_cost_per_mtok is None
+            else settings.llm_output_cost_per_mtok / per_mtok,
+        )
+        diff = ctx.workspace.diff_text(ctx.base_sha, max_chars=MAX_TRIAGE_DIFF_CHARS)[0]
+        return classify_failure(llm, request=ctx.job.request_text, feedback_md=gate.feedback_md, diff=diff)
+
+    return triage

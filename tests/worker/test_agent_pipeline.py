@@ -145,3 +145,16 @@ def test_default_worker_without_llm_keeps_dummies(tmp_path: Path) -> None:
     on = default_worker_fn(Settings(_env_file=None, llm_model="anthropic/x", work_dir=tmp_path))
     assert isinstance(on, functools.partial)
     assert set(on.keywords["handlers"]) == {Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT, Stage.REVIEW}
+
+
+def test_make_triage_off_without_llm_and_reads_key_per_call(tmp_path: Path) -> None:
+    from app.gates.base import GateResult
+    from app.worker.gating import make_triage
+    from tests.worker.test_agent_stages import _ctx
+
+    assert make_triage(Settings(_env_file=None, llm_model=None, work_dir=tmp_path)) is None
+    missing = Settings(_env_file=None, llm_model="m", llm_api_key_file=tmp_path / "none.key", work_dir=tmp_path)
+    triage = make_triage(missing)
+    assert triage is not None
+    with pytest.raises(SecretFileError):
+        triage(_ctx(tmp_path, Stage.BUILD), GateResult(gate="build", passed=False, summary="x"))

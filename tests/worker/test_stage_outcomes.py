@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -150,3 +151,100 @@ def test_review_failure_routes_to_implement(factory: Callable[[JobSpec], Workspa
     started = _started(client)
     assert started[started.index(Stage.REVIEW) + 1] is Stage.IMPLEMENT
     assert seen[0] is None and seen[1] is not None and "## review" in seen[1]
+
+
+def _build_fails_once(stage_to_fail: Stage = Stage.BUILD) -> Callable[[Stage, StageContext], GateResult]:
+    calls = {"n": 0}
+
+    def gate_runner(stage: Stage, ctx: StageContext) -> GateResult:
+        if stage is stage_to_fail:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return GateResult(
+                    gate=stage.value, passed=False, summary="tests: 3 run, 1 failed", feedback_md="## B\n"
+                )
+        return GateResult(gate=stage.value, passed=True, summary="ok")
+
+    return gate_runner
+
+
+def _triage(category: str | None, calls: list[Stage] | None = None) -> Any:
+    from app.agents.base import AgentUsage
+    from app.agents.triage import Triage
+
+    def triage(ctx: StageContext, gate: GateResult) -> tuple[Any, AgentUsage]:
+        if calls is not None:
+            calls.append(ctx.stage)
+        if category == "raise":
+            raise RuntimeError("provider down")
+        found = None if category is None else Triage(category=category, reason="because")  # type: ignore[arg-type]
+        return found, AgentUsage(10, 5, 0.01)
+
+    return triage
+
+
+TRIAGE_ON = {"optional_gates": {"triage": True}}
+
+
+def test_triage_impl_bug_retries_with_reason(factory: Callable[[JobSpec], Workspace]) -> None:
+    seen: list[str | None] = []
+    client = RecordingClient(config=TRIAGE_ON)
+
+    def implement(ctx: StageContext) -> StageReport:
+        seen.append(ctx.feedback)
+        return StageReport(stage=Stage.IMPLEMENT, passed=True)
+
+    status = run_worker(
+        1,
+        client,
+        workspace_factory=factory,
+        handlers={Stage.IMPLEMENT: implement},
+        gate_runner=_build_fails_once(),
+        triage=_triage("impl_bug"),
+    )
+    assert status is RunStatus.DONE
+    assert seen[1] is not None and "## Triage\n\nimpl_bug: because" in seen[1]
+    build = [a[1] for a in client.names("stage_finished") if a[1].stage is Stage.BUILD][0]
+    assert (build.input_tokens, build.output_tokens, build.cost_usd) == (10, 5, 0.01)
+
+
+def test_triage_test_bug_escalates(factory: Callable[[JobSpec], Workspace]) -> None:
+    client = RecordingClient(config=TRIAGE_ON)
+    status = run_worker(
+        1, client, workspace_factory=factory, gate_runner=_build_fails_once(), triage=_triage("test_bug")
+    )
+    assert status is RunStatus.ESCALATED
+    assert client.calls[-1] == ("finish_run", (1, RunStatus.ESCALATED, "triage: test_bug: because"))
+    assert "feedback-1.md" in [a[1] for a in client.names("put_artifact")]
+
+
+def test_triage_off_by_default(factory: Callable[[JobSpec], Workspace]) -> None:
+    calls: list[Stage] = []
+    status = run_worker(
+        1,
+        RecordingClient(),
+        workspace_factory=factory,
+        gate_runner=_build_fails_once(),
+        triage=_triage("test_bug", calls),
+    )
+    assert status is RunStatus.DONE and calls == []
+
+
+def test_triage_only_for_build(factory: Callable[[JobSpec], Workspace]) -> None:
+    calls: list[Stage] = []
+    client = RecordingClient(config=TRIAGE_ON)
+    status = run_worker(
+        1,
+        client,
+        workspace_factory=factory,
+        gate_runner=_build_fails_once(Stage.STYLE),
+        triage=_triage("test_bug", calls),
+    )
+    assert status is RunStatus.DONE and calls == []
+
+
+def test_triage_exception_routes_normally(factory: Callable[[JobSpec], Workspace]) -> None:
+    client = RecordingClient(config=TRIAGE_ON)
+    status = run_worker(1, client, workspace_factory=factory, gate_runner=_build_fails_once(), triage=_triage("raise"))
+    assert status is RunStatus.DONE
+    assert any("triage failed: RuntimeError: provider down" in a[3] for a in client.names("log"))

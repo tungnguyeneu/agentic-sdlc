@@ -18,6 +18,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
+from app.agents.base import AgentUsage
+from app.agents.triage import Triage
 from app.core.repo_config import RepoConfig, load_repo_config
 from app.core.states import RunStatus, Stage, stages_from
 from app.gates.base import GateResult
@@ -61,6 +63,7 @@ class StageOutcome:
 StageHandler = Callable[[StageContext], StageReport | StageOutcome]
 WorkspaceFactory = Callable[[JobSpec], Workspace]
 GateRunner = Callable[[Stage, StageContext], GateResult]
+TriageFn = Callable[[StageContext, GateResult], tuple[Triage | None, AgentUsage]]
 
 
 def dummy_stage(ctx: StageContext) -> StageReport:
@@ -153,6 +156,29 @@ def _escalate_budget(client: ControlPlaneClient, run_id: int, stage: Stage, used
     return RunStatus.ESCALATED
 
 
+def _run_triage(
+    triage: TriageFn, ctx: StageContext, gate: GateResult, report: StageReport
+) -> tuple[Triage | None, StageReport]:
+    """Classifies a failed build gate; the call's usage goes on the build stage's report. Errors mean no triage."""
+    run_id = ctx.job.run_id
+    try:
+        found, usage = triage(ctx, gate)
+    except Exception as exc:
+        ctx.client.log(run_id, ctx.stage, "warning", f"triage failed: {_error(exc)}; routing to implement")
+        return None, report
+    report = replace(
+        report,
+        input_tokens=(report.input_tokens or 0) + usage.input_tokens,
+        output_tokens=(report.output_tokens or 0) + usage.output_tokens,
+        cost_usd=(report.cost_usd or 0.0) + usage.cost_usd,
+    )
+    if found is None:
+        ctx.client.log(run_id, ctx.stage, "warning", "triage: no valid answer; routing to implement")
+    else:
+        ctx.client.log(run_id, ctx.stage, "info", f"triage: {found.category}: {found.reason}")
+    return found, report
+
+
 def _cap(config: RepoConfig, stage: Stage) -> int:
     caps: int = getattr(config.retry_caps, stage.value)
     return caps
@@ -169,6 +195,7 @@ def run_worker(
     pack: StackPack | None = None,
     gate_runner: GateRunner | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+    triage: TriageFn | None = None,
 ) -> RunStatus:
     """Run every stage from the job's entry stage. Client errors propagate to the launcher.
 
@@ -246,10 +273,21 @@ def run_worker(
             iterations += 1
             gate_failures[stage] += 1
             target = RETRY_TARGET[stage]
+            found: Triage | None = None
+            if stage is Stage.BUILD and triage is not None and config.optional_gates.triage:
+                before = (report.input_tokens or 0) + (report.output_tokens or 0)
+                found, report = _run_triage(triage, ctx, gate_result, report)
+                tokens += (report.input_tokens or 0) + (report.output_tokens or 0) - before
             feedback[target] = render_feedback([gate_result], iteration=iterations)
+            if found is not None:
+                feedback[target] += f"\n## Triage\n\n{found.category}: {found.reason}\n"
             client.put_artifact(run_id, f"feedback-{iterations}.md", feedback[target].encode())
             client.stage_finished(run_id, report)
             _reset(ws, checkpoint)
+            if found is not None and found.category != "impl_bug":
+                error = f"triage: {found.category}: {found.reason}"
+                client.finish_run(run_id, RunStatus.ESCALATED, error=error)
+                return RunStatus.ESCALATED
             if gate_failures[stage] > _cap(config, stage) or iterations > config.retry_caps.global_:
                 client.log(run_id, stage, "warning", f"retry cap reached after {iterations} gate failure(s)")
                 client.finish_run(run_id, RunStatus.ESCALATED, error=report.summary)
