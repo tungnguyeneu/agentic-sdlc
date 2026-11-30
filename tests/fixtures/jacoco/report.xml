@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<report name="sample">
+  <sessioninfo id="s" start="1" dump="2"/>
+  <package name="com/example">
+    <class name="com/example/GreetingService" sourcefilename="GreetingService.java">
+      <method name="greet" desc="(Ljava/lang/String;)Ljava/lang/String;" line="5">
+        <counter type="LINE" missed="1" covered="1"/>
+      </method>
+    </class>
+    <sourcefile name="GreetingService.java">
+      <line nr="3" mi="0" ci="3" mb="0" cb="0"/>
+      <line nr="5" mi="0" ci="4" mb="0" cb="2"/>
+      <line nr="9" mi="2" ci="0" mb="0" cb="0"/>
+      <counter type="LINE" missed="1" covered="2"/>
+    </sourcefile>
+  </package>
+  <package name="com/example/sub">
+    <sourcefile name="Util.java">
+      <line nr="4" mi="0" ci="1" mb="0" cb="0"/>
+    </sourcefile>
+  </package>
+  <counter type="LINE" missed="1" covered="3"/>
+</report>

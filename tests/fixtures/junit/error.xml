@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.GreetingControllerTest" tests="1" skipped="0" failures="0" errors="1" time="0.2">
+  <testcase name="returnsGreeting" classname="com.example.GreetingControllerTest" time="0.2">
+    <error message="Failed to load ApplicationContext" type="java.lang.IllegalStateException">java.lang.IllegalStateException: Failed to load ApplicationContext</error>
+  </testcase>
+</testsuite>

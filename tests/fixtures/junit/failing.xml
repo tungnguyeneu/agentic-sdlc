@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.GreetingServiceTest" tests="2" skipped="0" failures="1" errors="0" time="0.05">
+  <testcase name="greets" classname="com.example.GreetingServiceTest" time="0.01">
+    <failure message="expected: &lt;Hello, Bob!&gt; but was: &lt;Hi, Bob!&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;Hello, Bob!&gt; but was: &lt;Hi, Bob!&gt;
+	at com.example.GreetingServiceTest.greets(GreetingServiceTest.java:12)</failure>
+  </testcase>
+  <testcase name="greetsBlank" classname="com.example.GreetingServiceTest" time="0.01"/>
+</testsuite>
