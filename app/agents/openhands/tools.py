@@ -2,6 +2,8 @@
 
 The SDK's file editor, glob and grep tools keep their behaviour; their executor is wrapped so a denied action never
 reaches it. `run_command` is our own: argv only, no shell, allowlisted prefixes, the scrubbed build environment.
+`submit_review` is the reviewer's only output: its action is the review schema, so the SDK validates the arguments,
+and the executor checks the criteria ids against the plan before writing the review outside the repository.
 Tools are registered once, at import; each conversation passes its policy as JSON-serialisable tool params.
 """
 
@@ -19,6 +21,7 @@ from openhands.tools.grep import GrepAction, GrepObservation, GrepTool
 from pydantic import Field
 
 from app.agents.policy import CommandPolicy, PathPolicy
+from app.agents.review import CriterionVerdict, ReviewDoc, ReviewFinding
 from app.gates.process import run_command
 
 if TYPE_CHECKING:
@@ -32,6 +35,7 @@ REGISTRY_NAMES = {
     "glob": "sdlc_glob",
     "grep": "sdlc_grep",
     "run_command": "sdlc_run_command",
+    "submit_review": "sdlc_submit_review",
 }
 
 
@@ -259,10 +263,74 @@ class RunCommandTool(ToolDefinition[RunCommandAction, RunCommandObservation]):
         ]
 
 
+class SubmitReviewAction(Action):
+    summary: str = Field(min_length=1, max_length=2000, description="Two or three sentences on the change as a whole.")
+    criteria: list[CriterionVerdict] = Field(
+        default_factory=list, description="One verdict per acceptance criterion id listed in the task, no others."
+    )
+    findings: list[ReviewFinding] = Field(
+        default_factory=list, description="Problems found. `blocking` sends the change back to the implementer."
+    )
+
+
+class SubmitReviewObservation(Observation):
+    pass
+
+
+SUBMIT_REVIEW_DESCRIPTION = """Submit your review. Call it exactly once, when you have read enough, then call finish.
+Give one verdict per acceptance criterion (met or not_met, with evidence such as a test name or file:line) and list
+your findings: `blocking` for correctness bugs, security problems, unmet criteria, tests that cannot fail, or changes
+outside the request; `suggestion` for everything else."""
+
+
+class SubmitReviewExecutor(ToolExecutor[SubmitReviewAction, SubmitReviewObservation]):
+    def __init__(self, *, output_path: Path, criteria_ids: Sequence[str]) -> None:
+        self._output_path = output_path
+        self._criteria_ids = list(criteria_ids)
+
+    def __call__(
+        self, action: SubmitReviewAction, conversation: "LocalConversation | None" = None
+    ) -> SubmitReviewObservation:
+        try:
+            doc = ReviewDoc(summary=action.summary, criteria=action.criteria, findings=action.findings)
+        except ValueError as exc:
+            return SubmitReviewObservation.from_text(f"invalid review: {exc}", is_error=True)
+        given = {c.id for c in doc.criteria}
+        expected = set(self._criteria_ids)
+        if given != expected:
+            missing = ", ".join(sorted(expected - given)) or "none"
+            unknown = ", ".join(sorted(given - expected)) or "none"
+            wanted = ", ".join(self._criteria_ids) or "(none)"
+            text = f"criteria must be exactly: {wanted} (missing: {missing}; unknown: {unknown})"
+            return SubmitReviewObservation.from_text(text, is_error=True)
+        self._output_path.parent.mkdir(parents=True, exist_ok=True)
+        self._output_path.write_text(doc.model_dump_json())
+        return SubmitReviewObservation.from_text("review recorded; call finish")
+
+
+class SubmitReviewTool(ToolDefinition[SubmitReviewAction, SubmitReviewObservation]):
+    @classmethod
+    def create(
+        cls, conv_state: "ConversationState", *, output_path: str = "", criteria_ids: Sequence[str] = ()
+    ) -> Sequence[Self]:
+        if not output_path:
+            raise ValueError("submit_review needs an output path")
+        executor = SubmitReviewExecutor(output_path=Path(output_path), criteria_ids=criteria_ids)
+        return [
+            cls(
+                action_type=SubmitReviewAction,
+                observation_type=SubmitReviewObservation,
+                description=SUBMIT_REVIEW_DESCRIPTION,
+                executor=executor,
+            )
+        ]
+
+
 register_tool(REGISTRY_NAMES["file_editor"], SdlcFileEditorTool)
 register_tool(REGISTRY_NAMES["glob"], SdlcGlobTool)
 register_tool(REGISTRY_NAMES["grep"], SdlcGrepTool)
 register_tool(REGISTRY_NAMES["run_command"], RunCommandTool)
+register_tool(REGISTRY_NAMES["submit_review"], SubmitReviewTool)
 
 
 def tool_specs(
@@ -275,6 +343,8 @@ def tool_specs(
     timeout_s: float,
     log_dir: Path,
     log_prefix: str,
+    review_output: Path | None = None,
+    criteria_ids: Sequence[str] = (),
 ) -> list[Tool]:
     """Profile tool names to SDK tool specs, each carrying the stage's policy."""
     params: dict[str, dict[str, Any]] = {
@@ -288,8 +358,11 @@ def tool_specs(
             "log_dir": str(log_dir),
             "log_prefix": log_prefix,
         },
+        "submit_review": {"output_path": str(review_output or ""), "criteria_ids": list(criteria_ids)},
     }
     unknown = [t for t in tools if t not in REGISTRY_NAMES]
     if unknown:
         raise ValueError(f"unknown agent tools: {unknown}")
+    if "submit_review" in tools and review_output is None:
+        raise ValueError("submit_review needs review_output")
     return [Tool(name=REGISTRY_NAMES[t], params=params[t]) for t in tools]

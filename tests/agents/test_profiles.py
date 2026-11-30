@@ -35,3 +35,23 @@ def test_bind_sets_runtime_policy() -> None:
     assert (bound.writable, bound.protected, bound.commands) == (("src/**",), ("gradlew*",), (("./gradlew",),))
     assert (original.writable, original.protected, original.commands) == ((), (), ())
     assert isinstance(bound, AgentProfile)
+
+
+def _reviewer(**extra: object) -> AgentProfile:
+    tools = ("file_editor", "glob", "grep", "submit_review")
+    return AgentProfile.model_validate(
+        {"role": "r", "version": 1, "prompt": "planner.md", "tools": tools, "read_only": True, **extra}
+    )
+
+
+def test_read_only_profile_binds_no_writes() -> None:
+    bound = _reviewer().bind(
+        writable=("src/main/**",), protected=(), commands=(), review_output="/s/review.json", criteria_ids=("AC-1",)
+    )
+    assert bound.writable == ()
+    assert (bound.review_output, bound.criteria_ids) == ("/s/review.json", ("AC-1",))
+
+
+def test_read_only_profile_rejects_run_command() -> None:
+    with pytest.raises(ValidationError):
+        _reviewer(tools=("file_editor", "run_command"))

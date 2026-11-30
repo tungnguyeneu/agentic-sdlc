@@ -98,6 +98,8 @@ class OpenHandsRunner:
             timeout_s=self._command_timeout_s,
             log_dir=self._state_dir / "logs",
             log_prefix=f"agent-{self._log_prefix}",
+            review_output=Path(profile.review_output) if profile.review_output else None,
+            criteria_ids=profile.criteria_ids,
         )
         context = AgentContext(
             load_user_skills=False,

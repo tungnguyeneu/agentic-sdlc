@@ -130,3 +130,31 @@ def test_secret_never_written_to_state_dir(tmp_path: Path) -> None:
     _runner(tmp_path, llm).run(_profile(), "x", repo, lambda e: None)
     leaked = [p for p in (tmp_path / "state").rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
     assert leaked == []
+
+
+def test_reviewer_cannot_write_in_conversation(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    out = tmp_path / "state" / "review-1-1.json"
+    profile = AgentProfile.model_validate(
+        {
+            "role": "reviewer",
+            "version": 1,
+            "prompt": "planner.md",
+            "tools": ("file_editor", "glob", "grep", "submit_review"),
+            "read_only": True,
+        }
+    ).bind(writable=("**",), protected=(), commands=(), review_output=str(out), criteria_ids=("AC-1",))
+    criteria = [{"id": "AC-1", "status": "met", "evidence": "ATest.ok"}]
+    llm = TestLLM.from_messages(
+        [
+            tool_call("file_editor", 1, command="create", path=str(repo / "src/main/X.java"), file_text="x"),
+            tool_call("submit_review", 2, summary="fine", criteria=criteria, findings=[]),
+            finish("reviewed"),
+        ]
+    )
+    events: list[AgentEvent] = []
+    result = _runner(tmp_path, llm).run(profile, "review", repo, events.append)
+    assert result.status == "finished"
+    assert not (repo / "src/main/X.java").exists()
+    assert any("denied: not allowed in this stage" in e.text for e in events if e.kind == "observation")
+    assert '"AC-1"' in out.read_text()
