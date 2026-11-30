@@ -1,0 +1,70 @@
+# Agentic SDLC Platform (`agentic-sdlc`)
+
+Web application that runs an automated, agent-driven **build pipeline** for application repositories:
+issue or spec → plan + acceptance criteria → tests (red) → implementation → quality gates → review → Sonar → commit + PR,
+with human approvals along the way. The platform is stack-agnostic: stack-specific tools live in **stack packs**
+(architecture §3.1). V1 ships the Java / Spring Boot pack; Python and Angular packs come later. Keep Java specifics
+inside the Java pack.
+
+Read before any work:
+- `docs/architecture.md` — the design. It is binding; propose changes before deviating.
+- `docs/roadmap.md` — milestones. Work on **one milestone at a time**, in order.
+- `docs/dev-setup.md` — local dev environment (Docker Compose: Postgres, Gitea, SonarQube).
+
+## Stack
+- Python 3.12+, `uv`, FastAPI, SQLAlchemy 2 + Alembic, Postgres (SQLite only in unit tests), pydantic v2,
+  pydantic-settings, httpx, structlog, defusedxml, pytest, ruff, mypy.
+- Agent engine: OpenHands Software Agent SDK (`openhands-sdk`, `openhands-tools`, MIT), used as a library inside the
+  worker, with `LocalWorkspace`, always behind `app/agents/base.py::AgentRunner`. The Claude Agent SDK is not allowed.
+- LLM: any provider the OpenHands SDK supports, configured only through settings (model name, base URL, key).
+- Frontend: Angular (current version; component library chosen in M7), standalone components,
+  signals + RxJS, Angular CLI, Monaco diff editor for diffs — in `web/`.
+- V1 runs in a dev VM with Docker, single user, **no login**. Keep the control plane bound to localhost or the
+  VM's private network. The internal worker API still uses run-scoped tokens.
+- Git host: Gitea (self-hosted, in Docker Compose for dev) through `ScmClient`; other hosts are later adapters.
+- Worker runs in a Docker image per stack pack (V1: `worker-java` target, Temurin JDK base, on a shared base
+  layer). Control plane may run on the host.
+- **V1 is a proof of concept without a sandbox** (architecture §12.1): use it only on the sample repository and
+  non-sensitive repositories. The runner/sandbox design (§12.4) comes after the PoC; do not build it in V1.
+
+## Commands
+Fill this section as commands are created. Expected:
+- `docker compose -f dev/compose.yaml up -d` — local Postgres, Gitea, SonarQube
+- `uv run pytest` — tests
+- `uv run ruff check . && uv run mypy app` — lint and types
+- `uv run alembic upgrade head` — migrations
+- `uv run uvicorn app.api.main:app --reload` — control plane
+- `uv run python -m app.worker.main --run-id <id>` — worker (in-process/dev)
+- `docker build --target worker-java -t agentic-sdlc-worker-java .` — Java worker image
+
+## Non-negotiable rules
+1. **The worker never touches the database.** It talks to the control plane only through `ControlPlaneClient`
+   (in-process implementation for dev, HTTP implementation for Docker/Kubernetes).
+2. **Orchestration is deterministic code.** LLMs never decide stage order, never decide gate outcomes.
+   LLMs may only return validated JSON (task lists, failure classification, summaries).
+3. **Gates are plain code** that parse tool reports (JUnit XML, Checkstyle XML, JaCoCo XML, Sonar results).
+   Reports are untrusted input: parse XML with `defusedxml` and enforce size limits.
+4. **Secrets.** DB credentials and the Git API token used for PR creation live only in the control plane.
+   Per run, the worker receives a run-scoped API token, the LLM key and a repo-scoped Git write token as files.
+   Never put secrets in environment variables, never log them, never write them into git config, never put them in
+   prompts.
+5. **All human waits go through `wait_for_human()`** (blocks in V1, suspends in V2).
+6. **Stages are restartable:** inputs come from files / API, outputs are files + reports. No hidden in-memory state
+   between stages. After every stage, record a verified checkpoint commit SHA (architecture §11).
+7. **Worker code owns checkpoint commits and pushes**, never the agent. Git run by worker code always uses
+   `-c core.hooksPath=/dev/null`. The pre-push gate (architecture §12.2) runs before every push.
+8. **Per-stage path allowlists** are enforced twice: agent-side checks on every action (security analyzer /
+   tool wrappers) and a `git diff` gate.
+9. Keep these interfaces stable: `AgentRunner`, `RunLauncher`, `Workspace`, `ControlPlaneClient`, `ScmClient`,
+   `Gate`, `StackPack`. Core code never hard-codes a stack's tools, paths or file names.
+10. **Use only the OpenHands SDK as a library.** Do not use OpenHands' Docker runtime or agent-server (the worker
+    already is the container; no Docker-in-Docker), and do not use OpenHands platform features (automations, cloud,
+    Agent Canvas). Never call `conversation.execute_tool()` directly: it bypasses the security analyzer and
+    confirmation policy.
+
+## Conventions
+- Type hints everywhere; `mypy --strict` on `app/`.
+- Every gate parser has unit tests with fixture reports in `tests/fixtures/`.
+- One milestone per branch; small commits.
+- When a design decision changes, update `docs/architecture.md` and add a line to its decision log.
+- Ask before adding a new dependency or a new external service.

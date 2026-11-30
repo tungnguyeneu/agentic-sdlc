@@ -1,0 +1,181 @@
+# Dev setup — local environment with Docker
+
+How to run and test the platform on one Linux machine (personal PC or dev VM) with Docker.
+V1 is single-user with no login, so everything listens on `127.0.0.1` only.
+
+Files named here (`dev/compose.yaml`, `.env.example`, settings names) are created in M0; names may change then.
+Update this document when they do.
+
+## 1. Requirements
+
+| Item | Minimum | Notes |
+|---|---|---|
+| CPU / RAM | 4 cores / 12 GB | SonarQube ~2 GB, each Gradle build 1–2 GB |
+| Disk | 40 GB free | Docker images, build caches, SonarQube data |
+| Docker | Engine + Compose v2 | Your user in the `docker` group |
+| `vm.max_map_count` | ≥ 524288 | Needed by SonarQube (Elasticsearch) |
+| `uv` | recent | Python 3.12+ is installed by `uv` |
+| JDK 21 | Temurin | Only on the host while the worker runs in-process (M1–M7) |
+| Git | any recent | |
+
+Checks:
+```bash
+docker version && docker compose version
+sysctl vm.max_map_count          # if lower: sudo sysctl -w vm.max_map_count=524288 (and persist it in /etc/sysctl.d/)
+uv --version
+java -version                    # after installing the JDK
+```
+
+Install JDK 21 for your user only, with SDKMAN:
+```bash
+curl -s "https://get.sdkman.io" | bash
+sdk install java 21-tem          # pick the exact 21.x-tem version that `sdk list java` shows
+```
+Alternative: run the worker inside the `worker-java` image from the start (more Docker work early, no host JDK).
+
+## 2. Components
+
+```
+Host
+├─ control plane   uv run uvicorn ... --host 127.0.0.1 --port 8000   (UI + API)
+├─ worker          in-process with the control plane (M1–M7)
+└─ docker compose (dev/compose.yaml), all ports bound to 127.0.0.1
+    ├─ postgres      :5432   control plane database
+    ├─ gitea         :3000   Git host + PR API
+    ├─ sonarqube     :9000   local Sonar (Community Build)
+    └─ worker-java           one container per run, started by DockerLauncher (M8)
+External: LLM provider (API key), package registries (Maven Central, ...)
+```
+
+Addresses differ by where the caller runs:
+
+| Service | From the host | From a worker container (M8) |
+|---|---|---|
+| Postgres | `localhost:5432` | never (the worker has no DB access) |
+| Gitea | `http://localhost:3000` | `http://gitea:3000` |
+| SonarQube | `http://localhost:9000` | `http://sonarqube:9000` |
+| Control plane | `http://localhost:8000` | `http://host.docker.internal:8000` (add `host-gateway` mapping) |
+
+## 3. Planned `dev/compose.yaml` (sketch)
+
+Pin image versions in M0.
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: sdlc, POSTGRES_PASSWORD: sdlc, POSTGRES_DB: sdlc }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+
+  gitea:
+    image: gitea/gitea:1        # pin a minor version
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://localhost:3000/
+      GITEA__security__INSTALL_LOCK: "true"
+    ports: ["127.0.0.1:3000:3000"]
+    volumes: [giteadata:/data]
+
+  sonarqube:
+    image: sonarqube:community
+    ports: ["127.0.0.1:9000:9000"]
+    volumes: [sonardata:/opt/sonarqube/data, sonarext:/opt/sonarqube/extensions]
+
+volumes: { pgdata: {}, giteadata: {}, sonardata: {}, sonarext: {} }
+```
+
+## 4. One-time setup
+
+### 4.1 Start the services
+```bash
+docker compose -f dev/compose.yaml up -d
+docker compose -f dev/compose.yaml ps
+```
+
+### 4.2 Gitea
+1. Create the admin user:
+   `docker compose -f dev/compose.yaml exec -u git gitea gitea admin user create --admin --username admin --password <pw> --email admin@localhost`
+2. Log in at `http://localhost:3000` as admin.
+3. Create an organisation `sdlc` and a repository `sdlc/spring-sample`; push `samples/spring-sample/` to it
+   (default branch `main`).
+4. Create a bot user `sdlc-bot`. Give it **write** access to the target repositories only (collaborator or team).
+5. Branch protection on `main` (and `release/*` later): `sdlc-bot` must **not** be allowed to push.
+   Runs push only to `agent/*` branches.
+6. As `sdlc-bot`, create an access token with repository read/write scope. Put it in `.env` (`SDLC_GIT_TOKEN`).
+7. As admin (or a second user), create an API token for the control plane to open PRs (`SDLC_GIT_API_TOKEN`).
+
+### 4.3 SonarQube
+1. Open `http://localhost:9000`, log in as `admin` / `admin`, set a new password.
+2. Administration → Configuration → General Settings → Security: turn off **Force user authentication**, so local
+   scans need no token. Acceptable only because SonarQube listens on `127.0.0.1`.
+3. Community Build analyses one branch per project. For the PoC, either use a project key per run
+   (`<project>-run-<id>`) or accept that runs overwrite each other. Decide in M5.
+
+### 4.4 LLM
+- Get an API key from your provider and set a **spending limit** on it. V1 has no sandbox: the agent can read this key.
+- Put it in `.env` (`SDLC_LLM_API_KEY`, `SDLC_LLM_MODEL`, `SDLC_LLM_BASE_URL`).
+
+### 4.5 `.env`
+Copy `.env.example` to `.env` (git-ignored) and fill it in. Planned variables:
+```
+SDLC_DATABASE_URL=postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc
+SDLC_GIT_BASE_URL=http://localhost:3000
+SDLC_GIT_TOKEN=...            # sdlc-bot, push to agent/* branches
+SDLC_GIT_API_TOKEN=...        # control plane, PR creation
+SDLC_SONAR_URL=http://localhost:9000
+SDLC_LLM_MODEL=...
+SDLC_LLM_BASE_URL=...
+SDLC_LLM_API_KEY=...
+SDLC_LOCAL_USER=me            # name recorded in audit (no login in V1)
+```
+In dev the control plane reads secrets from `.env`. In the worker container (M8) they are mounted as files under
+`/run/secrets/` (architecture §12.2), never passed as environment variables.
+
+## 5. Run
+
+```bash
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
+```
+Open `http://127.0.0.1:8000`. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
+approve runs.
+
+Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
+`uv run python -m app.worker.main --run-id <id>`.
+
+## 6. Testing by milestone
+
+| Milestone | What to test | Needs |
+|---|---|---|
+| M0–M1 | `uv run pytest` (SQLite); DB tests against Postgres | compose `postgres` |
+| M2 | clone, checkpoints, diff gate on `samples/spring-sample` | local bare repo as remote (no Gitea yet) |
+| M3 | gates on the sample repo: `main` green, a broken branch red with correct `feedback-N.md` | JDK 21 |
+| M4 | spec → feature implemented on the sample repo, gates green | LLM key |
+| M5 | review agent + Sonar quality gate | `sonarqube` |
+| M6 | plan approval, change request, push to `agent/*`, PR in Gitea | `gitea` |
+| M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8000` |
+| M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |
+| M9 | follow-up job and mailbox message on the same PR | as M8 |
+
+Watch LLM cost from M4 on: the platform records tokens per stage; also check the provider dashboard.
+
+## 7. Worker containers (M8)
+
+```bash
+docker build --target worker-java -t agentic-sdlc-worker-java .
+```
+- `DockerLauncher` runs in the control plane on the host and uses the host's Docker socket. Never mount the socket into
+  a worker container.
+- Workers join an internal Compose network with Gitea and SonarQube. Internet access goes through an allowlist proxy
+  container (e.g. tinyproxy or squid) for the LLM provider and package registries only.
+- Build caches: one Docker volume per repository (`gradle-cache-<repo>`).
+- Check that no secret appears in `docker inspect <worker>` (environment) or in the run logs.
+
+## 8. Reset
+
+```bash
+docker compose -f dev/compose.yaml down          # stop, keep data
+docker compose -f dev/compose.yaml down -v       # stop and delete all data (Postgres, Gitea, SonarQube)
+```

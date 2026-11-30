@@ -1,0 +1,395 @@
+# Architecture — Agentic SDLC Platform (`agentic-sdlc`) — V1: build pipeline
+
+## 1. Goal and scope
+Automate the **build phase** of the SDLC for application repositories: from an issue or spec to a reviewed
+pull request, using coding agents for the creative work and deterministic
+code for orchestration and quality gates, with humans approving key steps. The platform is stack-agnostic (§3.1): V1 supports Spring Boot / Java
+repositories (Gradle or Maven); Python and Angular repositories follow as new stack packs.
+
+V1 runs in a dev VM with Docker, for a single user, without login.
+
+In scope for V1 (proof of concept): the build pipeline, human-in-the-loop, web UI, Docker worker (no sandbox),
+several jobs per branch/PR, mailbox.
+Out of scope for V1 (see section 15): stack packs other than Java, other SDLC phases, role agents beyond the build phase, Kubernetes launcher,
+runner/sandbox isolation (§12.4).
+
+## 2. Overview
+
+```
+Browser ────────► CONTROL PLANE (FastAPI, one process)
+                   ├─ Web UI + public API + SSE live logs
+                   ├─ Run queue (Postgres, SKIP LOCKED) + state machine
+                   ├─ Approvals, mailbox, audit
+                   ├─ Secrets: DB, Git API token (PRs); issues per-run secrets to workers
+                   ├─ Internal API for workers (run-scoped tokens)
+                   └─ RunLauncher ──► WORKER CONTAINER (one per run, image per stack pack)
+                                       ├─ Workspace: clone, branch, checkpoints, diff, push
+                                       ├─ Agent sessions (one per stage, OpenHands SDK)
+                                       ├─ Gates: build, lint, coverage, sonar, path allowlist
+                                       └─ Reports + logs → control plane API
+External: LLM API/gateway, Git host (Gitea), local Sonar, package registry or mirror (e.g. Maven Central, Nexus)
+```
+
+- **Control plane** owns the database and all state transitions.
+- **Worker** executes one run. It has no DB access. It receives its per-run secrets as files.
+- **RunLauncher** implementations: `InProcessLauncher` (dev), `DockerLauncher` (V1), `K8sJobLauncher` (later).
+  The launcher picks the worker image from the repository's stack pack.
+- `Workspace` interface (worker side): clone, run branch, checkpoint commit, reset, diff, push. After the PoC it
+  splits into a sandbox-side `Workspace` and a runner-side trusted repository (§12.4).
+
+## 3. Pipeline (build phase)
+
+The pipeline is the same for every stack. The table shows the Java pack's tools and paths; other packs map each stage
+to their own (§3.1).
+
+| # | Stage | Done by | Allowed writes | Gate (plain code) |
+|---|---|---|---|---|
+| 1 | Plan | Planner agent | `.sdlc/` | Plan valid (tasks + acceptance criteria, schema check); **human approval** |
+| 2 | Tests (red) | Test-writer agent | `src/test/**`, stubs in `src/main/**` | Compiles; every new test fails, and only with an assertion error or `UnsupportedOperationException` |
+| 3 | Implement | Implementer agent | `src/main/**`, dependency declarations in `build.gradle*` / `pom.xml` | Path allowlist on `git diff`; build-file changes flagged for the pre-PR approval |
+| 4 | Build + tests | Code (`./gradlew` / `./mvnw`) | — | All tests green (JUnit XML) |
+| 5 | Style | Code (Checkstyle, check-only) | — | Zero violations |
+| 6 | Coverage | Code (JaCoCo, diff coverage) | — | Changed lines covered ≥ configured threshold (default 90%) |
+| 7 | Review | Reviewer agent, fresh context, read-only | — | No blocking findings (structured JSON) |
+| 8 | Sonar | Code (local Sonar scan, no token) | — | Quality gate passed |
+| 9 | Commit + PR | Code (worker pushes, control plane creates PR); PR text by agent | — | **Human approval** before push and PR creation |
+
+Rules:
+- Failures at 4–8 write `feedback-N.md` (failing tests, violations, uncovered lines, review findings, Sonar issues)
+  and loop back to **Implement**. After every code change, gates re-run from stage 4 (cheapest → slowest).
+- Retry cap per gate (default 3) and a global iteration budget (default 6), plus token/cost and wall-clock budgets.
+  When a cap is hit → `ESCALATED` (human).
+- Optional failure triage: a small LLM call classifies a red gate as `impl_bug | test_bug | spec_ambiguity | env_issue`
+  (validated JSON). Code routes: impl_bug → implement, test_bug → test writer, others → human.
+- **Stubs (stage 2).** The test writer may add classes and methods in `src/main/**` so that tests compile, with bodies
+  that throw `UnsupportedOperationException`. This is enforced by the red gate, not by a code check: if a stub holds
+  real logic, some new tests pass and the gate fails. An AST check of stub bodies (e.g. tree-sitter-java) is a later
+  option if needed.
+- **Formatter.** If the repository configures a formatter (e.g. Spotless), it runs as the last step of Implement
+  (code, not agent), so gates see formatted code. Stage 5 never changes code.
+- **Dependencies.** The implementer may add, remove or change dependency declarations. New dependencies resolve only
+  through the configured package registry or mirror (egress allowlist). V1 has no automated check that build-file changes are dependency
+  declarations only: build-file diffs are highlighted in the mandatory pre-PR approval and reviewed by a human.
+  An automated check is a later option.
+- Protected files during Implement: `src/test/**`, `build.gradle*` / `pom.xml` (except dependency
+  declarations), `settings.gradle*`, Gradle/Maven wrapper files, checkstyle config, JaCoCo config,
+  `sonar-project.properties`, `.sdlc/config.yaml`, CI files (`Jenkinsfile`, pipeline YAML), `.gitattributes`,
+  `.gitmodules`.
+- Later option: PIT mutation testing on changed classes as an extra gate.
+- No BDD in V1: acceptance criteria live in the plan, and the test writer turns each one into tests. Optional BDD
+  (Gherkin scenarios + the stack's BDD tool) is a later per-repository option (§15).
+
+### 3.1 Stack packs
+The platform is stack-agnostic. Everything that depends on the technology stack lives in a **stack pack**; the
+control plane, worker, pipeline, gates and human-in-the-loop code are shared. V1 ships the Java / Spring Boot
+pack only. Adding a stack means a new pack and a new worker image, with no change to the core.
+
+A stack pack (`StackPack` interface) provides:
+- the **worker image** for that stack (shared base layer + the stack's toolchain);
+- **detection** (e.g. `build.gradle*` / `pom.xml`, `pyproject.toml`, `angular.json`);
+- **commands** for each code stage: build, tests, lint, coverage, optional formatter, Sonar scan;
+- **report formats** and which generic parser reads them;
+- **path layout**: source and test paths, used to build the stage allowlists;
+- **protected files** and **dependency files** (build-file changes are flagged for human review);
+- the **not-implemented convention** used by stubs and the red gate;
+- **agent profiles and skills** for the stack;
+- the **package registry** settings (Maven Central, PyPI, npm, or a mirror of them).
+
+| | Java / Spring Boot (V1) | Python (later) | Angular (later) |
+|---|---|---|---|
+| Build + tests | `./gradlew` / `./mvnw`, JUnit 5 | `uv`, pytest (`--junitxml`) | `npm ci`, Jest or Karma with JUnit reporter |
+| Lint | Checkstyle | ruff, mypy | ESLint |
+| Coverage | JaCoCo XML | coverage.py (Cobertura XML) | Istanbul (Cobertura XML or lcov) |
+| Dependency files | `build.gradle*`, `pom.xml` | `pyproject.toml`, `uv.lock` | `package.json`, `package-lock.json` |
+| Stub body | `throw new UnsupportedOperationException()` | `raise NotImplementedError` | `throw new Error('Not implemented')` |
+| Mirror | Maven proxy | PyPI proxy | npm proxy |
+
+Gate code stays generic by reading a small set of common formats: JUnit XML (tests), JaCoCo or Cobertura XML or lcov
+(coverage), Checkstyle XML or SARIF (lint). A pack adds a parser only when its tool cannot emit one of these.
+Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like any build.
+
+## 4. Agents
+- **One agent session per stage** (planner, test writer, implementer, reviewer, PR writer). Fresh context for review.
+- The implementer session may be reused across loop iterations; restart it with a summary when context grows.
+- Interface:
+  ```python
+  class AgentRunner(Protocol):
+      async def run(self, profile: AgentProfile, prompt: str, workdir: Path,
+                    on_event: Callable[[AgentEvent], Awaitable[None]],
+                    session_id: str | None = None) -> AgentResult: ...
+  ```
+- `AgentProfile` (YAML, versioned): role, model, system prompt file, allowed tools, allowed write paths, allowed
+  commands, max iterations, skills directory.
+- **Engine: OpenHands Software Agent SDK** (Python, MIT), used as a library in-process in the worker.
+  The Claude Agent SDK is not allowed.
+  - One `Conversation` per stage, with `LocalWorkspace` pointing at `/workspace` (the run's clone).
+  - V1 uses the SDK's terminal and file-editor tools. Path and command allowlists are checked on every action before
+    execution (custom security analyzer + confirmation policy, or wrapped tools — choose and verify in M4), then
+    re-checked by the `git diff` gate. Keep tool access behind `Workspace` so the sandbox (§12.4) can be added later.
+  - The agent is built per profile: only the tools the stage needs (e.g. the reviewer gets read-only tools, no shell).
+  - LLM configured from settings (model, provider base URL or gateway, key file).
+  - Event callbacks stream actions and observations to the control plane (live logs, audit, token accounting).
+  - `persistence_dir` under `/state/conversations/<stage>` (outside the repository) lets the implementer
+    conversation be resumed.
+  - `pause()` is used for mailbox `pause` / `cancel`; messages of type `info` are sent into the live conversation
+    between agent steps.
+  - Never call `conversation.execute_tool()` directly: it bypasses the security analyzer and confirmation policy.
+  - Do not use OpenHands' Docker runtime / agent-server or platform features.
+- Agent tools beyond the defaults: `ask_human(question, options)` as a custom tool (ends the stage with `needs_input`).
+  The agent may use git in its shell (log, diff, stash); checkpoint commits and pushes are made by worker code.
+- Skills: per-stage skill directories (Markdown playbooks, e.g. selected Superpowers skills vendored at a pinned commit,
+  plus in-house Spring Boot / JUnit / Checkstyle skills). The target repo's own agent config files are ignored.
+- A second adapter, LangChain Deep Agents (Python, model-agnostic, LangGraph-native), is planned for a bake-off on
+  real tickets: same model, same tickets, compare cost per green PR, steps per stage, gate loops and escalations.
+
+## 5. Gates
+- `Gate` interface: `async def run(workspace, config) -> GateResult(passed, summary, report_refs, feedback_md)`.
+- Gate logic is generic; the stack pack supplies the commands and report formats (§3.1).
+- Java pack: build runs `./gradlew` or `./mvnw` from the repo (never a global install), with `--no-daemon` for Gradle.
+  Gate commands are run by worker code, never by the agent. A build runs untrusted code (build scripts, tests,
+  plugins); reports are treated as untrusted input.
+- Parsers: JUnit XML, Checkstyle XML or SARIF, JaCoCo or Cobertura XML or lcov (diff coverage against the changed
+  lines of the verified diff), Sonar results from the local scan. XML is parsed with `defusedxml`, with size limits.
+- Agent shell commands run with a scrubbed environment.
+
+## 6. Human in the loop
+
+| Point | Type | Options |
+|---|---|---|
+| After plan | Mandatory | approve, edit then approve, request changes, reject |
+| After tests (red) | Optional (per repo) | approve, request changes |
+| Agent question (`ask_human`) | On demand | answer |
+| Retry cap / budget hit | Escalation | hint + retry, fix by hand + resume, abort |
+| Before push and PR creation | Mandatory | approve, request changes, abort |
+
+- States: `AWAITING_APPROVAL`, `AWAITING_INPUT`, `ESCALATED`. Waits go through `wait_for_human(request_id)`.
+- **Change requests** carry a comment plus optional inline comments (file/line or acceptance criterion), written to `feedback.md`.
+  Re-entry stage (human picks, default suggested):
+
+  | Change is about | Re-entry |
+  |---|---|
+  | Code only | Implement |
+  | Behaviour / test cases | Tests (and Plan if acceptance criteria change) |
+  | Requirement | Plan |
+
+  Everything after the re-entry point is invalidated and re-runs, gates included. Earlier approvals stay valid
+  unless their artifacts changed. During a change round the test writer may edit tests; the implementer still cannot.
+- Human edits (in the UI or a commit pushed to the run branch) become the new baseline; human-written tests are
+  protected. Human commits are fetched by worker code and pass the same diff gates.
+- Versioned artifacts (plan v1/v2, PR candidate 1/2); the UI shows the diff between versions.
+- Cap on change rounds per gate (default 3).
+- Autonomy levels per repo: `supervised` (all gates), `standard` (plan + pre-PR), `autonomous` (escalations only;
+  PR review stays human).
+- Audit: who, when, what they saw (commit SHA / artifact hashes), decision, comment. In V1 "who" is the single
+  local user (name from settings). Later, with login: real identities and optional four-eyes on pre-PR approval.
+- Notifications: email or Teams/Slack webhook with a link; pending-approvals inbox; approvals expire after a configured delay.
+
+## 7. Work items, jobs, mailbox
+- `work_item` = repo + branch + PR. It holds 1..n `job`s (`initial | follow_up | change_request`), each with an entry stage.
+- **One active job per work item** (one writer per branch); others are queued.
+- Jobs update the same branch and PR; the PR description gets a section per job.
+- V1: a finished worker may stay idle for a short time (e.g. 30 min) to take the next job on the same branch.
+  A worker is never reused for another work item.
+- **Mailbox** per work item: messages `info | instruction | pause | resume | cancel`.
+  - Delivered between stages always; `info` also between agent turns (hook after tool calls). Never mid tool call.
+  - `instruction` is handled as a change request.
+  - Status: `pending → delivered → applied | rejected`, shown in the UI and audited.
+
+## 8. Data model (control plane only)
+- `repository` (url, build_tool, config, autonomy_level)
+- `work_item` (repository_id, branch, pr_id, status)
+- `job` (work_item_id, kind, request_text, entry_stage, status, budgets)
+- `run` (job_id, status, current_stage, worker_token_hash, heartbeat_at) — one execution of a job
+- `stage_result` (run_id, stage, attempt, status, checkpoint_sha, summary, started_at, ended_at)
+- `gate_result` (stage_result_id, gate, passed, summary, report_ref)
+- `artifact` (run_id, name, version, storage_ref, sha256)
+- `approval_request` (id, run_id, stage, kind, payload_ref, status, requested_at, expires_at, decided_by, decided_at,
+  decision, comment, reentry_stage)
+- `message` (work_item_id, run_id, type, body, sender, status, created_at, applied_at)
+- `log_line` (run_id, stage, ts, level, text) — or object storage later
+- `audit_event` (actor, action, target, payload, ts)
+
+## 9. Internal API (worker → control plane)
+Authenticated by a short-lived run-scoped token, read from a secret file.
+
+| Call | Purpose |
+|---|---|
+| `GET /internal/runs/{id}/job` | Job, repo, branch, entry stage, config, request text |
+| `POST /internal/runs/{id}/stages/{stage}` | Stage start / result, gate results, checkpoint SHA |
+| `POST /internal/runs/{id}/logs` | Batched log lines (fanned out to UI via SSE) |
+| `PUT /internal/runs/{id}/artifacts/{name}` | Reports, diffs, plan, feedback files |
+| `POST /internal/runs/{id}/approvals` | Create approval request or question |
+| `GET /internal/runs/{id}/inbox?wait=30` | Long-poll: decisions, messages, pause/cancel |
+| `POST /internal/runs/{id}/heartbeat` | Liveness |
+| `POST /internal/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
+
+- Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
+- Sonar runs locally and needs no token; results are read from the local scan.
+- `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
+
+## 10. Run state machine
+`QUEUED → RUNNING(stage) → [AWAITING_APPROVAL | AWAITING_INPUT] → RUNNING → … → PR_OPEN → DONE`
+Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANCELLED`, `INTERRUPTED`
+(control plane restart or lost heartbeat).
+
+## 11. Workspace, checkpoints, pauses
+- V1: one repository per run in `/workspace`. Worker code (never the agent) runs git for checkpoints and pushes,
+  always with `-c core.hooksPath=/dev/null`.
+- **Start:** worker code clones the target branch and creates the run branch `agent/<work-item>-<run>`.
+- **After each stage:** worker code makes a local checkpoint commit and records its SHA via the API.
+  The path allowlist / protected-files gate runs on `git diff <last checkpoint>..HEAD`. If the agent rewrote history
+  (the last checkpoint is no longer an ancestor of `HEAD`), the stage fails and restarts from the checkpoint.
+- Squash before push.
+- Mid-stage crash: `git reset --hard <checkpoint> && git clean -fdx`, restart the stage.
+- Build caches: one Gradle/Maven (or pip/npm) cache volume **per repository**.
+  A cache shared across repositories would let one run poison another's builds.
+- `/state` (outside the repository) holds conversation persistence and run-local state; it is never committed.
+- **V1: pause and wait.** The worker container stays alive during human waits (long-poll on the inbox),
+  max wait 24–48 h then `PARKED`. Lost heartbeat → `FAILED`, user restarts the run.
+- **V2 (Kubernetes): checkpoint and resume.** `wait_for_human` raises `Suspend`, worker exits; on decision a new Job
+  starts, reattaches to the run PVC or re-clones the run branch, verifies `HEAD == checkpoint_sha`, continues.
+  Agent sessions restart fresh with the summary and `feedback.md`.
+- After the PoC, with the sandbox (§12.4), the working repository moves to the sandbox and worker code keeps a trusted
+  repository fed by verified git bundles.
+
+## 12. Security
+
+### 12.1 V1 (proof of concept): no sandbox
+- The agent and its tools run in the worker process, as the same user, inside the worker container. **The agent can
+  read anything the worker can, including the LLM key and the Git write token.**
+- Accepted for the PoC only because:
+  - V1 runs only on the sample repository and on non-sensitive repositories;
+  - Gitea branch protection on `main` / `master` and release branches, with the platform's bot user not allowed
+    to push there: the Git token cannot push to them;
+  - the LLM key is dedicated to the platform, with a spending limit, and is rotated after the PoC;
+  - container hardening and the egress allowlist limit where data can go (§12.3).
+- The sandbox (§12.4) is required before the platform is used on sensitive repositories.
+- Prompt injection through issue text or repository content is bounded by the egress allowlist, the diff gates,
+  human approvals and the review stage, not by isolation.
+
+### 12.2 Git and secrets (V1)
+- Secrets (LLM key, Git write token, run token) are mounted as files, not environment variables, so they do not
+  appear in process listings, crash dumps or logs. In V1 this does not hide them from the agent.
+- Never log secrets, never write them into git config, never put them in prompts.
+- **Push:** worker code pushes the squashed run branch with a repo-scoped token supplied through `GIT_ASKPASS` at push
+  time only. The control plane creates the PR with its own API token.
+- **Pre-push gate:** path allowlist and protected files; no changes to CI files, `.gitattributes`, `.gitmodules`;
+  no symlinks pointing outside the repository; secret scan (patterns + exact secret values).
+- Log batches are also scanned for exact secret values before they leave the worker.
+
+### 12.3 Container hardening
+- Non-root user, `--cpus/--memory` limits, PID limit, read-only root FS with writable `/workspace`, `/state`, `/tmp`
+  and cache volumes, `--cap-drop=ALL`, `no-new-privileges`, dedicated network. Never mount the Docker socket.
+- One worker image per stack pack, all built on a shared base layer.
+- Egress allowlist (LLM gateway, Git host, local Sonar, the stack's package registry, control plane), enforced outside
+  the container (host firewall or egress proxy; NetworkPolicy on Kubernetes).
+- Optional: run the container with gVisor (`--runtime=runsc`) when the host allows it; no code change. Measure the
+  build slowdown first.
+- Agent shell commands run with a scrubbed environment. Agent actions are logged with the run ID.
+
+### 12.4 Sandbox (after the PoC)
+Design kept for the next version; not built in V1.
+- **Step 1, one container, two users:** `runner` (trusted: agent loop, LLM calls, allowlist decisions, trusted repo,
+  push, report parsing, secrets) and `sandbox` (untrusted: exec service on a Unix socket for shell commands, all file
+  I/O under `/workspace`, builds, gate commands, git commits). Linux keeps another UID's `/proc/<pid>/environ`,
+  memory and 0400 files out of reach, so the sandbox cannot read the runner's secrets.
+- **The runner never opens a path under `/workspace` or a path chosen by the LLM**, and never runs git in the
+  sandbox's repository. Path checks alone fail: the LLM can ask for `/run/secrets/...` or `/proc/self/environ`, and
+  the sandbox can swap a file for a symlink between check and read. Only data crosses (output, file bytes, reports,
+  bundles), treated as untrusted.
+- **Sandbox commits, runner pushes.** The sandbox creates a git bundle per checkpoint; the runner fetches it into a
+  trusted bare repository (`/state/repo.git`) and verifies: parent is the last checkpoint, path allowlist and
+  protected files, no symlinks outside the repo, no CI / `.gitattributes` / `.gitmodules` changes, secret scan.
+  The runner never runs git in the sandbox's repo because its config can execute commands (`core.fsmonitor`,
+  `core.sshCommand`, filter drivers) or redirect a push (`url.<x>.insteadOf`).
+- OpenHands terminal and file tools are replaced by tools that forward to the exec service (custom tools vs. custom
+  workspace: to be decided).
+- Optional iptables `--uid-owner sandbox` rule to limit the sandbox user to the package registry and local Sonar.
+- **Step 2, separate container:** the exec service moves to its own container with its own network and gVisor; the
+  socket becomes authenticated HTTP. On Kubernetes, two pods (containers in one pod share a network namespace).
+- Later: the LLM key held by a gateway or proxy instead of the worker.
+
+### 12.5 Control plane
+- V1: no login (single user in a dev VM). The control plane listens only on localhost or the VM's private network,
+  because anyone who can reach it can start runs and approve them.
+- The internal worker API (§9) is always authenticated with run-scoped tokens, login or not.
+- Later: OIDC login (any provider, e.g. Keycloak); only authenticated users approve.
+- Source code is sent to the LLM provider: check the provider's data terms before using a repository.
+
+## 13. Per-repository config (`.sdlc/config.yaml` or stored in the control plane)
+```yaml
+stack: java                 # java (V1) | python | angular
+build_tool: gradle          # java pack: gradle | maven
+java_version: 21            # java pack
+formatter: none             # none | spotless (java pack)
+coverage: { mode: diff, threshold: 0.90 }
+autonomy: supervised        # supervised | standard | autonomous
+retry_caps: { build: 3, style: 3, coverage: 3, review: 3, sonar: 3, global: 6 }
+budgets: { max_tokens: 2000000, max_minutes: 120 }
+sonar: { project_key: my-service }
+optional_gates: { approve_tests: false, mutation_testing: false }
+```
+
+## 14. Kubernetes readiness (design rules now, implementation later)
+- Postgres for state, DB-backed queue, stage-level persistence, structured logs to stdout, health endpoints,
+  SIGTERM handling (mark runs `INTERRUPTED`), config via env vars and mounted files, artifacts behind a storage interface.
+- Same worker image on Docker and Kubernetes. Control plane ServiceAccount only needs to create/watch Jobs.
+- Testcontainers needs a container runtime. Never mount the Docker socket into the worker; options are a dedicated
+  remote Docker host per run, or no Testcontainers in V1. Decide per project.
+
+## 15. Future (not V1)
+- More Git hosts as `ScmClient` adapters: Bitbucket, GitHub, GitLab.
+- Login (OIDC) and multiple users, with roles and optional four-eyes approvals.
+- Optional BDD per repository: Gherkin scenarios written in the plan stage (dry-run gate, part of the plan
+  approval), run by the stack's BDD tool (Cucumber-JVM, pytest-bdd / behave, Cucumber.js / playwright-bdd).
+- Stack packs for Python and Angular repositories (§3.1), each with its own worker image, tools and agent skills.
+- Specialised workers on existing code, separate from feature runs: raise test coverage, fix Sonar issues, and similar
+  maintenance tasks. Same pipeline, gates and sandbox; different entry stage and agent profiles.
+- Runner/sandbox isolation (§12.4), then a separate sandbox container; LLM key held by a gateway.
+- Full SDLC on the same work item: idea → requirements → design → build → integrate → release → deploy → operate.
+- Role agents as profiles: BA, architect, QA, developer, reviewer, security, release manager, DevOps, SRE.
+  Collaboration through artifacts and bounded `consult(role, question)`; producer and checker always differ;
+  each role escalates to its human counterpart. No free-form agent chat.
+- Shared knowledge base searchable by all roles (`kb_search`).
+- Deploy phase calls a CD system (e.g. Jenkins) via API; production always human-approved.
+- Traceability chain: idea → story → scenario → test → commit → PR → build → release → deployment.
+
+## 16. Open questions
+- Local Sonar (Community Build) analyses one branch per project: per-run project keys, or accept overwrites? (M5)
+- Local Sonar setup: server/edition, PR or branch analysis.
+- Later: automated "dependency declarations only" check for Gradle (Groovy / Kotlin DSL), Maven, Python, npm.
+- After the PoC: how replacing terminal/file tools fits the OpenHands SDK (custom tools vs. custom workspace).
+- LLM provider and model for the PoC.
+- Testcontainers usage in target projects.
+- Docker or rootless Podman; gVisor available?
+
+## 17. Decision log
+- Orchestrator is deterministic code; LLMs propose JSON only.
+- One agent session per stage; fresh reviewer.
+- Control plane owns the DB; worker uses the internal API only.
+- V1 worker runs in Docker, pause-and-wait; V2 Kubernetes, checkpoint-and-resume.
+- Python/FastAPI control plane; OpenHands SDK as the agent engine behind `AgentRunner` (Claude Agent SDK not allowed).
+- Deep Agents is the planned second engine for a bake-off; the primary may change based on its results.
+- Angular UI instead of React.
+- Own state machine on Postgres (LangGraph optional, not required).
+- 2026-11-30: V1 worker holds the LLM key (simpler); a gateway-held key is a later option.
+- 2026-11-30: Sonar scan is local-only and needs no token.
+- 2026-11-30: The worker pushes with a repo-scoped, expiring Git write token; the control plane only creates PRs.
+- 2026-11-30: The implementer may change dependency declarations; resolution only through the configured package registry;
+  V1 relies on human review of build-file diffs at the pre-PR approval (no automated check).
+- 2026-11-30: Coverage gate uses diff coverage on changed lines (default 90%).
+- 2026-11-30: Stage 5 is Checkstyle check-only; an optional formatter runs as the last step of Implement.
+- 2026-11-30: Stubs are policed by the red gate (every new test must fail with an assertion error or
+  `UnsupportedOperationException`), not by a "signatures only" code check.
+- 2026-11-30: V1 is a proof of concept without a sandbox: the agent can read the worker's secrets. Accepted only on
+  the sample and non-sensitive repositories, with a dedicated spend-limited LLM key and branch protection on
+  `master` and release branches.
+- 2026-11-30: Sandbox designed for after the PoC (§12.4): first two users in one container (`runner` / `sandbox`,
+  sandbox commits, runner fetches verified bundles and pushes), then a separate container.
+- 2026-11-30: Build caches are per repository, not shared across repositories.
+- 2026-11-30: V1 runs in a dev VM with Docker, single user, no login; control plane not exposed beyond the VM.
+- 2026-11-30: Git host is Gitea (self-hosted; Docker Compose in dev) instead of Bitbucket; Bitbucket and GitHub
+  become later `ScmClient` adapters. Git writes use a dedicated bot user with write access to target repos only.
+- 2026-11-30: No BDD in V1; the plan carries acceptance criteria. BDD becomes an optional per-repository feature later.
+- 2026-11-30: The platform is stack-agnostic; stack-specific tools, paths, parsers, images and agent profiles live in
+  stack packs. V1 ships the Java / Spring Boot pack; Python and Angular packs come later.
