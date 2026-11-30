@@ -27,7 +27,13 @@ def ws(tmp_path: Path) -> GitWorkspace:
 
 
 def _ctx(
-    ws: GitWorkspace, script: str, reports: tuple[str, ...], *, timeout_s: float = 30, wrapper: str = "gradlew"
+    ws: GitWorkspace,
+    script: str,
+    reports: tuple[str, ...],
+    *,
+    timeout_s: float = 30,
+    wrapper: str = "gradlew",
+    branches: bool = False,
 ) -> GateContext:
     state = ws.root.parent / "state"
     return GateContext(
@@ -40,6 +46,7 @@ def _ctx(
         source_roots=("src/main/java",),
         threshold=0.9,
         attempt=1,
+        branches=branches,
     )
 
 
@@ -195,3 +202,23 @@ def test_log_written_per_attempt(ws: GitWorkspace) -> None:
 
 def test_result_type(ws: GitWorkspace) -> None:
     assert isinstance(run_style_gate(_ctx(ws, "exit 0", STYLE)), GateResult)
+
+
+def test_coverage_gate_feedback_names_missed_branches(ws: GitWorkspace) -> None:
+    row = '<line nr="4" mi="0" ci="2" mb="1" cb="1"/>'
+    source = f'<sourcefile name="App.java">{row}</sourcefile>'
+    xml = f'<report name="s"><package name="com/example">{source}</package></report>'
+    path = JACOCO[0]
+    script = f"mkdir -p {shlex.quote(str(Path(path).parent))} && printf '%s' {shlex.quote(xml)} > {path}"
+    ctx = _ctx(ws, script, JACOCO, branches=True)
+    app = ws.root / "src/main/java/com/example/App.java"
+    app.write_text(app.read_text() + "// a\n")
+    ws.stage_all()
+    ws.commit_checkpoint("implement")
+    result = run_coverage_gate(ctx)
+    assert (result.passed, result.summary) == (
+        False,
+        "coverage: 66.7% of 1 changed lines and 2 branches (threshold 90%)",
+    )
+    assert "Changed lines with missed branches:" in result.feedback_md
+    assert "- src/main/java/com/example/App.java: line 4 (1 of 2 branches)" in result.feedback_md

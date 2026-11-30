@@ -4,7 +4,7 @@ import pytest
 
 from app.gates.reports import xmlsafe
 from app.gates.reports.checkstyle import Violation, parse_checkstyle
-from app.gates.reports.jacoco import parse_jacoco
+from app.gates.reports.jacoco import JacocoLine, parse_jacoco
 from app.gates.reports.junit import FailedTest, TestSummary, parse_junit
 from app.gates.reports.xmlsafe import MAX_REPORT_BYTES, ReportRejected, parse_xml
 
@@ -88,8 +88,12 @@ def test_checkstyle_clean() -> None:
 
 def test_jacoco_lines() -> None:
     assert parse_jacoco(FIXTURES / "jacoco" / "report.xml") == {
-        "com/example/GreetingService.java": {3: True, 5: True, 9: False},
-        "com/example/sub/Util.java": {4: True},
+        "com/example/GreetingService.java": {
+            3: JacocoLine(True),
+            5: JacocoLine(True, branches=2, covered_branches=2),
+            9: JacocoLine(False),
+        },
+        "com/example/sub/Util.java": {4: JacocoLine(True)},
     }
 
 
@@ -99,7 +103,7 @@ def test_jacoco_with_doctype(tmp_path: Path) -> None:
     body = (FIXTURES / "jacoco" / "report.xml").read_text().split("\n", 1)[1]
     header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     report.write_text(f'{header}<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">{body}')
-    assert parse_jacoco(report)["com/example/sub/Util.java"] == {4: True}
+    assert parse_jacoco(report)["com/example/sub/Util.java"] == {4: JacocoLine(True)}
 
 
 def test_rejects_entity_expansion() -> None:
@@ -130,3 +134,23 @@ def test_rejects_malformed(tmp_path: Path) -> None:
     report.write_text("<testsuite")
     with pytest.raises(ReportRejected):
         parse_junit([report])
+
+
+def test_parse_jacoco_reads_branches(tmp_path: Path) -> None:
+    report = tmp_path / "jacoco.xml"
+    report.write_text(
+        '<report name="s"><package name="p"><sourcefile name="A.java">'
+        '<line nr="7" mi="0" ci="3" mb="1" cb="1"/><line nr="8" mi="1" ci="0"/>'
+        "</sourcefile></package></report>"
+    )
+    assert parse_jacoco(report)["p/A.java"] == {7: JacocoLine(True, 2, 1), 8: JacocoLine(False, 0, 0)}
+
+
+def test_parse_jacoco_rejects_bad_branch_count(tmp_path: Path) -> None:
+    report = tmp_path / "jacoco.xml"
+    report.write_text(
+        '<report name="s"><package name="p"><sourcefile name="A.java"><line nr="7" ci="1" mb="x"/>'
+        "</sourcefile></package></report>"
+    )
+    with pytest.raises(ReportRejected):
+        parse_jacoco(report)

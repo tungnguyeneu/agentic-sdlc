@@ -53,6 +53,7 @@ def _gate_context(
         source_roots=pack.source_roots,
         threshold=ctx.repo_config.coverage.threshold,
         attempt=ctx.attempt,
+        branches=ctx.repo_config.coverage.branches,
     )
 
 

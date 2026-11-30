@@ -28,6 +28,7 @@ class CoverageConfig(BaseModel):
 
     mode: Literal["diff"] = "diff"
     threshold: float = Field(0.90, ge=0, le=1)
+    branches: bool = False  # count branches (conditions) too, as Sonar does
 
 
 class Budgets(BaseModel):

@@ -42,3 +42,8 @@ def test_repo_config_budgets_formatter_and_new_caps() -> None:
         except InvalidRepoConfig:
             continue
         raise AssertionError(f"accepted {bad}")
+
+
+def test_repo_config_coverage_branches_default_false() -> None:
+    assert load_repo_config({}).coverage.branches is False
+    assert load_repo_config({"coverage": {"branches": True}}).coverage.branches is True

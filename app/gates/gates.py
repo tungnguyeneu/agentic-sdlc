@@ -14,7 +14,7 @@ from app.gates.base import GateResult
 from app.gates.diffcov import diff_coverage
 from app.gates.process import CommandResult, run_command
 from app.gates.reports.checkstyle import Violation, parse_checkstyle
-from app.gates.reports.jacoco import parse_jacoco
+from app.gates.reports.jacoco import JacocoLine, parse_jacoco
 from app.gates.reports.junit import parse_junit
 from app.gates.reports.xmlsafe import MAX_REPORT_FILES, ReportRejected
 from app.stacks.base import GateSpec
@@ -34,6 +34,7 @@ class GateContext:
     source_roots: tuple[str, ...]
     threshold: float
     attempt: int
+    branches: bool = False  # count JaCoCo branches as Sonar does (coverage.branches)
 
 
 class _TooManyReports(Exception):
@@ -174,6 +175,14 @@ def _percent(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
+def _merge(old: JacocoLine | None, new: JacocoLine) -> JacocoLine:
+    """Several reports may list the same line: covered if any ran it, the best branch count."""
+    if old is None:
+        return new
+    best = max(old, new, key=lambda line: (line.covered_branches, line.branches))
+    return JacocoLine(old.covered or new.covered, best.branches, best.covered_branches)
+
+
 def _coverage_verdict(
     ctx: GateContext, result: CommandResult, reports: list[Path], refs: tuple[str, ...]
 ) -> GateResult:
@@ -184,19 +193,30 @@ def _coverage_verdict(
         )
     if not reports:
         return _fail("coverage", "no coverage report found", title, "no coverage report found\n", refs)
-    report: dict[str, dict[int, bool]] = {}
+    report: dict[str, dict[int, JacocoLine]] = {}
     for path in reports:
         for key, file_lines in parse_jacoco(path).items():
             merged = report.setdefault(key, {})
-            for number, covered in file_lines.items():
-                merged[number] = merged.get(number, False) or covered
-    coverage = diff_coverage(ctx.workspace.changed_lines(ctx.base_sha), report, ctx.source_roots)
+            for number, line in file_lines.items():
+                merged[number] = _merge(merged.get(number), line)
+    changed = ctx.workspace.changed_lines(ctx.base_sha)
+    coverage = diff_coverage(changed, report, ctx.source_roots, branches=ctx.branches)
     threshold = f"{ctx.threshold * 100:g}%"
-    summary = f"coverage: {_percent(coverage.ratio)} of {coverage.executable} changed lines (threshold {threshold})"
-    if coverage.executable == 0 or coverage.ratio >= ctx.threshold:
+    counted = f"{coverage.executable} changed lines" + (
+        f" and {coverage.branches} branches" if coverage.branches else ""
+    )
+    summary = f"coverage: {_percent(coverage.ratio)} of {counted} (threshold {threshold})"
+    if coverage.executable + coverage.branches == 0 or coverage.ratio >= ctx.threshold:
         return GateResult(gate="coverage", passed=True, summary=summary, report_refs=refs)
-    lines = [f"diff coverage {_percent(coverage.ratio)} < {threshold}", "", "Changed lines no test runs:"]
-    lines += [f"- {path}: lines {', '.join(map(str, numbers))}" for path, numbers in coverage.uncovered.items()]
+    lines = [f"diff coverage {_percent(coverage.ratio)} < {threshold}"]
+    if coverage.uncovered:
+        lines += ["", "Changed lines no test runs:"]
+        lines += [f"- {path}: lines {', '.join(map(str, numbers))}" for path, numbers in coverage.uncovered.items()]
+    if coverage.missed_branches:
+        lines += ["", "Changed lines with missed branches:"]
+        for file, missed in coverage.missed_branches.items():
+            parts = [f"line {n} ({cb} of {total} branches)" for n, (cb, total) in missed.items()]
+            lines.append(f"- {file}: {', '.join(parts)}")
     return _fail("coverage", summary, title, "\n".join(lines) + "\n", refs)
 
 
