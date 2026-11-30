@@ -1,0 +1,136 @@
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from app.core.validation import InvalidInput
+from app.workspace.git import GitWorkspace
+from app.workspace.gitcmd import GitError
+from tests.workspace.gitrepo import SAMPLE_FILES, make_remote, run_git
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _ws(tmp: Path) -> GitWorkspace:
+    return GitWorkspace(tmp / "repo", tmp / "state", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+
+
+def _cloned(tmp: Path) -> tuple[GitWorkspace, str]:
+    url = make_remote(tmp / "remote", SAMPLE_FILES)
+    ws = _ws(tmp)
+    return ws, ws.clone(url, "main")
+
+
+def test_clone_and_branch(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    assert SHA.match(base)
+    assert ws.head() == base
+    ws.create_branch("agent/wi-1")
+    assert run_git(["branch", "--show-current"], ws.root) == "agent/wi-1"
+
+
+def test_checkpoint_commits_only_changes(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    ws.stage_all()
+    assert ws.commit_checkpoint("nothing") == base
+    (ws.root / "new.txt").write_text("x\n")
+    ws.stage_all()
+    sha = ws.commit_checkpoint("cp")
+    assert sha != base
+    assert run_git(["log", "-1", "--format=%an <%ae>|%cn", sha], ws.root) == "sdlc-bot <sdlc-bot@localhost>|sdlc-bot"
+    assert run_git(["rev-parse", f"{sha}^"], ws.root) == base
+
+
+def test_reset_to_discards_everything(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "README.md").write_text("changed\n")
+    (ws.root / "untracked.txt").write_text("x\n")
+    (ws.root / ".gitignore").write_text("ignored.txt\n")
+    (ws.root / "ignored.txt").write_text("x\n")
+    ws.reset_to(base)
+    assert (ws.root / "README.md").read_text() == "# sample\n"
+    assert not (ws.root / "untracked.txt").exists()
+    assert not (ws.root / "ignored.txt").exists()
+    assert run_git(["status", "--porcelain", "--ignored"], ws.root) == ""
+
+
+def test_changed_paths_statuses(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "added.txt").write_text("a\n")
+    (ws.root / "README.md").write_text("m\n")
+    (ws.root / "Jenkinsfile").unlink()
+    os.chmod(ws.root / "build.gradle", 0o755)
+    ws.stage_all()
+    got = {(c.status, c.path, c.new_mode) for c in ws.changed_paths(base)}
+    assert got == {
+        ("A", "added.txt", "100644"),
+        ("M", "README.md", "100644"),
+        ("D", "Jenkinsfile", "000000"),
+        ("M", "build.gradle", "100755"),
+    }
+
+
+def test_added_text(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "README.md").write_text("# sample\nnew line\n")
+    (ws.root / "settings.gradle").write_text("")
+    ws.stage_all()
+    text = ws.added_text(base)
+    assert "new line" in text
+    assert "rootProject" not in text
+    assert "+++" not in text
+
+
+def test_hooks_never_run(tmp_path: Path) -> None:
+    ws, _ = _cloned(tmp_path)
+    markers = tmp_path / "markers"
+    markers.mkdir()
+    (ws.root / ".githooks").mkdir()
+    # post-commit and post-checkout are not skipped by --no-verify; only hooksPath=/dev/null stops them.
+    for hooks_dir in (ws.root / ".git" / "hooks", ws.root / ".githooks"):
+        for name in ("pre-commit", "post-commit", "post-checkout", "reference-transaction"):
+            hook = hooks_dir / name
+            hook.write_text(f"#!/bin/sh\ntouch {markers}/{hooks_dir.name}-{name}\n")
+            hook.chmod(0o755)
+    run_git(["config", "core.hooksPath", ".githooks"], ws.root)
+    (ws.root / "x.txt").write_text("x\n")
+    ws.stage_all()
+    sha = ws.commit_checkpoint("cp")
+    ws.create_branch("agent/wi-1")
+    ws.reset_to(sha)
+    assert list(markers.iterdir()) == []
+
+
+def test_global_git_config_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[user]\n\tname = Someone Else\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "env-author")
+    ws, base = _cloned(tmp_path)
+    (ws.root / "x.txt").write_text("x\n")
+    ws.stage_all()
+    sha = ws.commit_checkpoint("cp")
+    assert sha != base
+    assert run_git(["log", "-1", "--format=%an", sha], ws.root) == "sdlc-bot"
+
+
+def test_clone_rejects_hostile_url_without_running_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("git must not run")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    ws = _ws(tmp_path)
+    for url in ("ext::sh -c x", "--upload-pack=touch /tmp/x"):
+        with pytest.raises(InvalidInput):
+            ws.clone(url, "main")
+    with pytest.raises(InvalidInput):
+        ws.clone("file:///tmp/r.git", "-x")
+
+
+def test_clone_missing_branch_raises_git_error(tmp_path: Path) -> None:
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    with pytest.raises(GitError, match="clone"):
+        _ws(tmp_path).clone(url, "nope")
