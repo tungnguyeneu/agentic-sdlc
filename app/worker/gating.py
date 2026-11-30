@@ -6,6 +6,9 @@ Review and Sonar pass as placeholders until M5.
 from collections.abc import Callable
 from pathlib import Path
 
+from app.agents.openhands.runner import OpenHandsRunner
+from app.agents.secrets import read_secret_file
+from app.core.settings import Settings
 from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, run_build_gate, run_coverage_gate, run_style_gate
@@ -103,3 +106,24 @@ def make_formatter(
         )
 
     return run
+
+
+def make_runner_factory(
+    settings: Settings, pack: StackPack, *, work_dir: Path
+) -> Callable[[StageContext, str], OpenHandsRunner]:
+    """An OpenHands runner per stage attempt. The key file is read at stage start (rotation needs no restart)."""
+
+    def make(ctx: StageContext, log_prefix: str) -> OpenHandsRunner:
+        if settings.llm_model is None:
+            raise ValueError("SDLC_LLM_MODEL is not set")
+        return OpenHandsRunner(
+            llm_model=settings.llm_model,
+            api_key=read_secret_file(settings.llm_api_key_file),
+            base_url=settings.llm_base_url,
+            command_env=command_env(pack, ctx, work_dir=work_dir, java_home=settings.java_home),
+            command_timeout_s=settings.build_timeout_s,
+            state_dir=ctx.workspace.state_dir,
+            log_prefix=log_prefix,
+        )
+
+    return make

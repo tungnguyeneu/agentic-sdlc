@@ -59,6 +59,14 @@ Rules:
   and loop back to **Implement**. After every code change, gates re-run from stage 4 (cheapest → slowest).
 - Retry cap per gate (default 3) and a global iteration budget (default 6), plus token/cost and wall-clock budgets.
   When a cap is hit → `ESCALATED` (human).
+- Agent stages have their own checks and retry themselves: the plan schema gate (`.sdlc/plan.json`, `PlanDoc`) sends
+  the run back to Plan, the red gate back to Tests, each with `feedback-N.md` and its own retry cap (`plan`,
+  `tests`, default 3) under the same global budget.
+- **Red gate.** Before the test writer runs, worker code runs the pack's test command on the checkpoint and records
+  every test's outcome (cached per checkpoint SHA in the state directory). Afterwards it runs again. New tests are the
+  ids the baseline did not have. It fails when there is no new test, when a new test passes or is skipped, when a
+  new test fails with an exception outside the pack's list (Java: `AssertionError`, `AssertionFailedError`,
+  `MultipleFailuresError`, `UnsupportedOperationException`), or when a test that passed in the baseline now fails.
 - Optional failure triage: a small LLM call classifies a red gate as `impl_bug | test_bug | spec_ambiguity | env_issue`
   (validated JSON). Code routes: impl_bug → implement, test_bug → test writer, others → human.
 - **Stubs (stage 2).** The test writer may add classes and methods in `src/main/**` so that tests compile, with bodies
@@ -111,26 +119,36 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
 ## 4. Agents
 - **One agent session per stage** (planner, test writer, implementer, reviewer, PR writer). Fresh context for review.
 - The implementer session may be reused across loop iterations; restart it with a summary when context grows.
-- Interface:
+- Interface (synchronous: `Conversation.run()` blocks and the worker runs one stage at a time):
   ```python
   class AgentRunner(Protocol):
-      async def run(self, profile: AgentProfile, prompt: str, workdir: Path,
-                    on_event: Callable[[AgentEvent], Awaitable[None]],
-                    session_id: str | None = None) -> AgentResult: ...
+      def run(self, profile: AgentProfile, prompt: str, workdir: Path,
+              on_event: Callable[[AgentEvent], None],
+              session_id: str | None = None) -> AgentResult: ...
   ```
-- `AgentProfile` (YAML, versioned): role, model, system prompt file, allowed tools, allowed write paths, allowed
-  commands, max iterations, skills directory.
+  `AgentResult` carries the status (`finished | max_iterations | stuck | error`), the finish message and the token
+  usage and cost. Anything but `finished` fails the stage (`agent stopped: <status>`).
+- `AgentProfile` (YAML in `app/agents/profiles/`, versioned): role, version, prompt file, tools, max iterations,
+  optional model. Write paths, protected paths and allowed commands are bound at run time from the stack pack, so
+  stack paths stay in the pack. Skills directories come later.
 - **Engine: OpenHands Software Agent SDK** (Python, MIT), used as a library in-process in the worker.
   The Claude Agent SDK is not allowed.
-  - One `Conversation` per stage, with `LocalWorkspace` pointing at `/workspace` (the run's clone).
-  - V1 uses the SDK's terminal and file-editor tools. Path and command allowlists are checked on every action before
-    execution (custom security analyzer + confirmation policy, or wrapped tools — choose and verify in M4), then
-    re-checked by the `git diff` gate. Keep tool access behind `Workspace` so the sandbox (§12.4) can be added later.
+  - One `Conversation` per stage attempt, with `LocalWorkspace` pointing at `/workspace` (the run's clone). Implement
+    does not reuse its conversation across loop iterations; it gets the plan and the latest `feedback-N.md` instead.
+  - **Wrapped tools.** V1 uses the SDK's file editor, glob and grep tools with their executor wrapped: the path policy
+    (stage allowlist, protected files, no `.git/`, nothing outside the repository after resolving symlinks, no
+    writes through symlinks) is checked before every action, and a denial returns an error observation to the
+    agent. The confirmation policy was not chosen because headless it only pauses the conversation; SDK hooks are
+    subprocess commands. The `git diff` gate re-checks every write afterwards.
+  - **No SDK terminal.** Agents run commands through our `run_command` tool: an argv list (no shell), allowed only
+    when it starts with one of the pack's prefixes (the build wrapper, read-only `git status|diff|log|show`), with
+    output-writing and exec arguments denied, the scrubbed build environment and the build timeout.
+  - Nothing is loaded implicitly: user, public and project skills and memory are off, so the target repository's own
+    agent files (`AGENTS.md`, `.openhands/`) are ignored and nothing is fetched from the network.
   - The agent is built per profile: only the tools the stage needs (e.g. the reviewer gets read-only tools, no shell).
   - LLM configured from settings (model, provider base URL or gateway, key file).
   - Event callbacks stream actions and observations to the control plane (live logs, audit, token accounting).
-  - `persistence_dir` under `/state/conversations/<stage>` (outside the repository) lets the implementer
-    conversation be resumed.
+  - `persistence_dir` under `/state/conversations/<stage>-<attempt>` (outside the repository).
   - `pause()` is used for mailbox `pause` / `cancel`; messages of type `info` are sent into the live conversation
     between agent steps.
   - Never call `conversation.execute_tool()` directly: it bypasses the security analyzer and confirmation policy.
@@ -365,8 +383,8 @@ java_version: 21            # java pack
 formatter: none             # none | spotless (java pack)
 coverage: { mode: diff, threshold: 0.90 }
 autonomy: supervised        # supervised | standard | autonomous
-retry_caps: { build: 3, style: 3, coverage: 3, review: 3, sonar: 3, global: 6 }
-budgets: { max_tokens: 2000000, max_minutes: 120 }
+retry_caps: { plan: 3, tests: 3, build: 3, style: 3, coverage: 3, review: 3, sonar: 3, global: 6 }
+budgets: { max_tokens: 2000000, max_minutes: 120 }   # max_tokens enforced (ESCALATED); max_minutes later
 sonar: { project_key: my-service }   # server URL and edition are platform settings (SDLC_SONAR_URL, SDLC_SONAR_EDITION)
 optional_gates: { approve_tests: false, mutation_testing: false }
 ```
@@ -453,6 +471,18 @@ optional_gates: { approve_tests: false, mutation_testing: false }
   first. Diff coverage is measured against the run base. Feedback is a run artifact outside the repository. Defaults:
   retry caps 3 per gate, global budget 6; reaching either ends the run in `ESCALATED`. Report XML may declare a
   DOCTYPE (JaCoCo does); entity declarations and external references stay forbidden.
+- 2026-11-30 (M4): `AgentRunner` is synchronous. Agent actions are checked by wrapped tool executors (path policy
+  on the SDK file editor, glob and grep), not by the security analyzer or confirmation policy; verified by a test
+  that a forbidden write is denied in a real conversation. No SDK terminal: an allowlisted, shell-free
+  `run_command` tool with the scrubbed build environment. Implicit skills, memory and repository agent files are off.
+- 2026-11-30 (M4): one conversation per stage attempt; Implement gets the plan and the latest feedback instead of a
+  resumed conversation. The plan is `.sdlc/plan.json` validated by a schema gate that retries Plan.
+- 2026-11-30 (M4): the red gate compares test outcomes with a baseline run on the checkpoint before the test
+  writer; a failing red gate retries Tests. Stage handlers may return a check verdict (`StageOutcome`); retry
+  targets: Plan to Plan, Tests to Tests, gates to Implement.
+- 2026-11-30 (M4): tokens and cost are stored per stage result; the run escalates when its tokens exceed
+  `budgets.max_tokens`. Agent stages run only when `SDLC_LLM_MODEL` is set; the key is read from
+  `SDLC_LLM_API_KEY_FILE` at each stage start and redacted from agent events.
 - 2026-11-30 (M3 review): the worker heartbeats from a background thread every 30 s while a stage runs, so a long
   gate command is not mistaken for a dead worker. `ESCALATED` runs (worker ended, waiting for a human) are left alone
   by the startup and stale-heartbeat sweeps and keep their escalation reason.

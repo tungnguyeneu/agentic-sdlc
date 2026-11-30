@@ -118,7 +118,12 @@ docker compose -f dev/compose.yaml ps
 
 ### 4.4 LLM
 - Get an API key from your provider and set a **spending limit** on it. V1 has no sandbox: the agent can read this key.
-- Put it in `.env` (`SDLC_LLM_API_KEY`, `SDLC_LLM_MODEL`, `SDLC_LLM_BASE_URL`).
+- Save the key in a file outside the repository, readable only by you (`chmod 600`), e.g.
+  `~/.config/agentic-sdlc/llm.key`. Never put the key itself in `.env` or an environment variable.
+- In `.env`: `SDLC_LLM_MODEL` (a LiteLLM model string, e.g. `anthropic/claude-sonnet-5-5`), `SDLC_LLM_API_KEY_FILE`
+  (the key file's path) and, for a gateway, `SDLC_LLM_BASE_URL`.
+- Agent stages (Plan, Tests, Implement) run only when `SDLC_LLM_MODEL` is set; without it they stay dummies.
+- Real-LLM test (costs money, a few minutes): `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 uv run pytest -m llm -s`.
 
 ### 4.5 `.env`
 Copy `.env.example` to `.env` (git-ignored) and fill it in. Planned variables:
@@ -131,7 +136,7 @@ SDLC_SONAR_URL=http://localhost:9000
 SDLC_SONAR_EDITION=community   # community | enterprise
 SDLC_LLM_MODEL=...
 SDLC_LLM_BASE_URL=...
-SDLC_LLM_API_KEY=...
+SDLC_LLM_API_KEY_FILE=...     # path to the key file, never the key
 SDLC_LOCAL_USER=me            # name recorded in audit (no login in V1)
 ```
 In dev the control plane reads secrets from `.env`. In the worker container (M8) they are mounted as files under

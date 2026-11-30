@@ -16,8 +16,15 @@ from app.core.states import TERMINAL, RunStatus
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.stacks.registry import get_pack
+from app.worker.agent_stages import AgentStageDeps, make_agent_handlers
 from app.worker.client import ControlPlaneClient
-from app.worker.gating import make_gate_runner
+from app.worker.gating import (
+    make_formatter,
+    make_gate_runner,
+    make_red_gate,
+    make_runner_factory,
+    resolve_build_tool,
+)
 from app.worker.pipeline import run_worker
 from app.worker.workspaces import local_workspace_factory
 
@@ -26,13 +33,31 @@ logger = logging.getLogger(__name__)
 
 
 def default_worker_fn(settings: Settings) -> WorkerFn:
-    """The real worker: git workspaces under settings.work_dir, the Java pack and its gates (V1 ships only Java)."""
+    """The real worker: git workspaces under settings.work_dir, the Java pack and its gates (V1 ships only Java).
+
+    Plan, Tests and Implement run agents when SDLC_LLM_MODEL is set; otherwise they stay dummies.
+    """
     factory = local_workspace_factory(
         settings.work_dir, author_name=settings.git_author_name, author_email=settings.git_author_email
     )
     pack = get_pack("java", timeout_s=settings.build_timeout_s)
-    gate_runner = make_gate_runner(pack, work_dir=settings.work_dir, java_home=settings.java_home)
-    return functools.partial(run_worker, workspace_factory=factory, pack=pack, gate_runner=gate_runner)
+    work_dir, java_home = settings.work_dir, settings.java_home
+    gate_runner = make_gate_runner(pack, work_dir=work_dir, java_home=java_home)
+    handlers = None
+    if settings.llm_model is None:
+        logger.info("agent stages off: SDLC_LLM_MODEL not set")
+    else:
+        deps = AgentStageDeps(
+            runner_factory=make_runner_factory(settings, pack, work_dir=work_dir),
+            pack=pack,
+            build_tool=functools.partial(resolve_build_tool, pack),
+            red_gate=make_red_gate(pack, work_dir=work_dir, java_home=java_home),
+            formatter=make_formatter(pack, work_dir=work_dir, java_home=java_home),
+        )
+        handlers = make_agent_handlers(deps)
+    return functools.partial(
+        run_worker, workspace_factory=factory, pack=pack, gate_runner=gate_runner, handlers=handlers
+    )
 
 
 def fail_if_not_terminal(session_factory: sessionmaker[Session], run_id: int, error: str) -> None:

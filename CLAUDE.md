@@ -35,6 +35,8 @@ Keep this list in sync with what exists. Not yet built: worker image (M8).
 - `SDLC_TEST_DATABASE_URL=postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc uv run pytest -m postgres` — Postgres tests
 - `SDLC_JAVA_TESTS=1 uv run pytest -m java` — Java end-to-end gate tests on `samples/spring-sample` (JDK 21 from
   `SDLC_JAVA_HOME` or SDKMAN; needs Maven Central and Gradle downloads; a few minutes)
+- `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 uv run pytest -m llm -s` — real-LLM end-to-end on the sample repo (needs
+  `SDLC_LLM_MODEL` and `SDLC_LLM_API_KEY_FILE`; costs money; a few minutes)
 - `uv run ruff check . && uv run ruff format --check . && uv run mypy app` — lint, format and types
 - `uv run pre-commit run --all-files` — all hooks (install once with `uv run pre-commit install`)
 - `uv run alembic upgrade head` — migrations
