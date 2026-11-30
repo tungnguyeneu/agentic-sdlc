@@ -55,3 +55,10 @@ def test_llm_settings_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_blank_llm_model_means_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SDLC_LLM_MODEL", "")
     assert Settings(_env_file=None).llm_model is None
+
+
+def test_llm_price_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SDLC_LLM_INPUT_COST_PER_MTOK", "2")
+    monkeypatch.setenv("SDLC_LLM_OUTPUT_COST_PER_MTOK", "")
+    s = Settings(_env_file=None)
+    assert (s.llm_input_cost_per_mtok, s.llm_output_cost_per_mtok) == (2.0, None)

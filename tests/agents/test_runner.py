@@ -91,3 +91,32 @@ def test_events_are_truncated(tmp_path: Path) -> None:
     _runner(tmp_path, llm).run(_profile(), "x", repo, events.append)
     assert max(len(e.text) for e in events) <= 2000
     assert any(e.text.endswith("…") for e in events)
+
+
+def test_runner_llm_uses_configured_prices(tmp_path: Path) -> None:
+    """Providers LiteLLM has no price for (e.g. OpenRouter's newest models) get their price from settings."""
+    runner = OpenHandsRunner(
+        llm_model="openrouter/anthropic/claude-sonnet-5.5",
+        api_key=SecretStr(SECRET),
+        base_url=None,
+        command_env={},
+        command_timeout_s=10,
+        state_dir=tmp_path,
+        log_prefix="plan-1",
+        input_cost_per_mtok=2.0,
+        output_cost_per_mtok=10.0,
+    )
+    llm = runner._make_llm(_profile())
+    assert llm.model == "openrouter/anthropic/claude-sonnet-5.5"
+    assert llm.input_cost_per_token == 2.0 / 1_000_000
+    assert llm.output_cost_per_token == 10.0 / 1_000_000
+    unpriced = OpenHandsRunner(
+        llm_model="m",
+        api_key=SecretStr(SECRET),
+        base_url=None,
+        command_env={},
+        command_timeout_s=10,
+        state_dir=tmp_path,
+        log_prefix="plan-1",
+    )._make_llm(_profile())
+    assert (unpriced.input_cost_per_token, unpriced.output_cost_per_token) == (None, None)

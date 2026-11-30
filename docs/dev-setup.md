@@ -122,6 +122,10 @@ docker compose -f dev/compose.yaml ps
   `~/.config/agentic-sdlc/llm.key`. Never put the key itself in `.env` or an environment variable.
 - In `.env`: `SDLC_LLM_MODEL` (a LiteLLM model string, e.g. `anthropic/claude-sonnet-5-5`), `SDLC_LLM_API_KEY_FILE`
   (the key file's path) and, for a gateway, `SDLC_LLM_BASE_URL`.
+- **OpenRouter** (one key, many models): `SDLC_LLM_MODEL=openrouter/<vendor>/<model>` as listed on openrouter.ai, e.g.
+  `openrouter/deepseek/deepseek-v4.1-flash`; no base URL needed. LiteLLM has no price for the newest models, so set
+  `SDLC_LLM_INPUT_COST_PER_MTOK` / `SDLC_LLM_OUTPUT_COST_PER_MTOK` (USD per million tokens, from the model page)
+  or the recorded cost stays 0 (tokens are always counted). Network: `openrouter.ai`.
 - Agent stages (Plan, Tests, Implement) run only when `SDLC_LLM_MODEL` is set; without it they stay dummies.
 - Real-LLM test (costs money, a few minutes): `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 uv run pytest -m llm -s`.
 

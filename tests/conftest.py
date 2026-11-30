@@ -80,3 +80,11 @@ def java_build_cache() -> Path:
     Gradle distribution download once."""
     JAVA_TESTS_CACHE.mkdir(parents=True, exist_ok=True)
     return JAVA_TESTS_CACHE
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_from_dev_env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never pick up the developer's LLM settings from `.env` (agent stages would call a real model).
+    Environment variables win over `.env`, and a blank model means agent stages are off. Real-LLM tests opt out."""
+    if request.node.get_closest_marker("llm") is None:
+        monkeypatch.setenv("SDLC_LLM_MODEL", "")

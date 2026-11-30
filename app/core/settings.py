@@ -26,8 +26,18 @@ class Settings(BaseSettings):
     llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset
     llm_base_url: str | None = None  # optional provider base URL or gateway
     llm_api_key_file: Path | None = None  # the key lives in this file, never in an environment variable
+    # USD per million tokens, for models LiteLLM has no price for (e.g. new OpenRouter models); None: LiteLLM's price
+    llm_input_cost_per_mtok: float | None = None
+    llm_output_cost_per_mtok: float | None = None
 
-    @field_validator("llm_model", "llm_base_url", "llm_api_key_file", mode="before")
+    @field_validator(
+        "llm_model",
+        "llm_base_url",
+        "llm_api_key_file",
+        "llm_input_cost_per_mtok",
+        "llm_output_cost_per_mtok",
+        mode="before",
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value

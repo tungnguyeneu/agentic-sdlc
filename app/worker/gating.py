@@ -124,6 +124,8 @@ def make_runner_factory(
             command_timeout_s=settings.build_timeout_s,
             state_dir=ctx.workspace.state_dir,
             log_prefix=log_prefix,
+            input_cost_per_mtok=settings.llm_input_cost_per_mtok,
+            output_cost_per_mtok=settings.llm_output_cost_per_mtok,
         )
 
     return make

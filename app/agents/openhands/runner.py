@@ -36,8 +36,12 @@ class OpenHandsRunner:
         command_timeout_s: float,
         state_dir: Path,
         log_prefix: str,
+        input_cost_per_mtok: float | None = None,  # USD per million tokens; None: LiteLLM's price list
+        output_cost_per_mtok: float | None = None,
         llm: LLM | None = None,  # test seam: a scripted TestLLM
     ) -> None:
+        self._input_cost = None if input_cost_per_mtok is None else input_cost_per_mtok / 1_000_000
+        self._output_cost = None if output_cost_per_mtok is None else output_cost_per_mtok / 1_000_000
         self._llm_model = llm_model
         self._api_key = api_key
         self._base_url = base_url
@@ -55,6 +59,8 @@ class OpenHandsRunner:
             api_key=self._api_key,
             base_url=self._base_url,
             usage_id=f"sdlc-{profile.role}",
+            input_cost_per_token=self._input_cost,
+            output_cost_per_token=self._output_cost,
         )
 
     def run(
