@@ -183,6 +183,11 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   listed at the pre-PR approval.
 - Sonar runs one scan at a time per target repo (a per-repo lock), so results are read before another run overwrites
   them.
+- **Coverage parity:** Sonar does not measure coverage; it imports the report the coverage gate already reads
+  (Java: JaCoCo XML through `sonar.coverage.jacoco.xmlReportPaths`, path from the stack pack). The coverage gate
+  stays (it runs earlier, offline, and gives line-level feedback) and its threshold must be at or above the quality
+  gate's coverage-on-new-code condition. Sonar counts line and condition (branch) coverage; the coverage gate may add
+  branch coverage so its verdict matches Sonar's.
 - **Quality profile:** the local server uses the team's profile when one can be exported (Quality Profiles → Back up,
   then Restore locally); otherwise the built-in *Sonar way*. Without the team's profile, parity is approximate.
 
@@ -426,6 +431,8 @@ optional_gates: { approve_tests: false, mutation_testing: false }
   new issues on the PR; quality gate status is information only; hotspots go to the pre-PR approval. Server edition is
   switchable: Community locally (one project per repo, no token), Enterprise later (branch analysis, token as a file).
   Supersedes "quality gate passed".
+- 2026-11-30: Coverage gate stays alongside Sonar; the Sonar scan imports the same JaCoCo report and the gate's
+  threshold stays at or above Sonar's new-code coverage condition; optional branch coverage in M5.
 - 2026-11-30: Stage 5 is Checkstyle check-only; an optional formatter runs as the last step of Implement.
 - 2026-11-30: Stubs are policed by the red gate (every new test must fail with an assertion error or
   `UnsupportedOperationException`), not by a "signatures only" code check.

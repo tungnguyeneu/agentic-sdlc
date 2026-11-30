@@ -65,6 +65,10 @@ Done when: from a written spec, the sample repo gets a feature implemented with 
 - Reviewer agent (fresh, read-only) returning validated JSON findings; routes back to implement.
 - Sonar gate (architecture §5.1): scan on the local Community server, read issues through the Web API, fail on any
   open issue on changed lines; `SDLC_SONAR_EDITION` switch with the Enterprise branch parameters stubbed.
+- Coverage parity with Sonar: the scan imports the same JaCoCo XML the coverage gate reads
+  (`sonar.coverage.jacoco.xmlReportPaths`, path from the stack pack), so Sonar never shows "0% coverage" on the PR;
+  the coverage threshold must stay at or above the Sonar quality gate's new-code coverage (Sonar way: 80%, ours: 90%);
+  optional branch coverage in the coverage gate (JaCoCo `mb`/`cb`), since Sonar counts conditions too.
 - Optional failure triage call.
 
 Done when: a full run reaches "ready for PR" with review and Sonar green.
