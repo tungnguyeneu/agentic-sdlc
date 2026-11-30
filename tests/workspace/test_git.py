@@ -134,3 +134,12 @@ def test_clone_missing_branch_raises_git_error(tmp_path: Path) -> None:
     url = make_remote(tmp_path / "remote", SAMPLE_FILES)
     with pytest.raises(GitError, match="clone"):
         _ws(tmp_path).clone(url, "nope")
+
+
+def test_reset_removes_nested_repository(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    nested = ws.root / "nested"
+    nested.mkdir()
+    run_git(["init", "-q"], nested)
+    ws.reset_to(base)
+    assert not nested.exists()

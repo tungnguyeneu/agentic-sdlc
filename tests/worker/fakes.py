@@ -94,6 +94,9 @@ class FakeWorkspace:
     def added_text(self, base: str) -> str:
         return ""
 
+    def untracked_or_ignored(self) -> list[str]:
+        return []
+
     def squash(self, onto: str, message: str) -> str:
         return self.head()
 

@@ -41,3 +41,29 @@ def test_prepush_blocks_forbidden_path(tmp_path: Path) -> None:
     _change(ws, "src/test/java/T.java", "class T {}\n")
     result = pre_push_gate(ws, base, allowed=["src/main/**"], protected=[], secret_values=[])
     assert result.findings == ("not allowed: src/test/java/T.java",)
+
+
+def test_prepush_scans_binary_files(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "src" / "main").mkdir(parents=True, exist_ok=True)
+    (ws.root / "src/main/blob.bin").write_bytes(b"\x00\x01AKIAABCDEFGHIJKLMNOP " + SECRET.encode() + b"\n")
+    ws.stage_all()
+    result = pre_push_gate(ws, base, allowed=["src/main/**"], protected=[], secret_values=[SECRET])
+    assert "pattern: aws-access-key" in result.findings
+    assert "exact secret value 0" in result.findings
+
+
+def test_prepush_ignores_diff_attributes(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / ".git" / "info").mkdir(exist_ok=True)
+    (ws.root / ".git" / "info" / "attributes").write_text("*.properties -diff\n")
+    _change(ws, "src/main/resources/app.properties", f"token={SECRET}\n")
+    result = pre_push_gate(ws, base, allowed=["src/main/**"], protected=[], secret_values=[SECRET])
+    assert result.findings == ("exact secret value 0",)
+
+
+def test_prepush_line_looking_like_header_is_scanned(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    _change(ws, "src/main/x.txt", f"++ b/{SECRET}\n")
+    result = pre_push_gate(ws, base, allowed=["src/main/**"], protected=[], secret_values=[SECRET])
+    assert result.findings == ("exact secret value 0",)

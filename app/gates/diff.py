@@ -7,7 +7,7 @@ import os
 from collections.abc import Sequence
 
 from app.gates.base import GateResult
-from app.gates.paths import ALWAYS_PROTECTED, matches_any
+from app.gates.paths import ALWAYS_PROTECTED, glob_match, matches_any
 from app.workspace.base import ChangedPath, Workspace
 
 SYMLINK = "120000"
@@ -15,16 +15,32 @@ GITLINK = "160000"
 
 
 def _symlink_escapes(ws: Workspace, change: ChangedPath) -> bool:
+    """Absolute targets are refused; relative ones are resolved through any chain of links."""
     link = ws.root / change.path
-    target = os.readlink(link)
-    if os.path.isabs(target):
+    if os.path.isabs(os.readlink(link)):
         return True
-    root = os.path.normpath(ws.root)
-    resolved = os.path.normpath(os.path.join(root, os.path.dirname(change.path), target))
+    root = os.path.realpath(ws.root)
+    resolved = os.path.realpath(link)
     return resolved != root and not resolved.startswith(root + os.sep)
 
 
-def check_diff(ws: Workspace, base: str, *, allowed: Sequence[str], protected: Sequence[str] = ()) -> GateResult:
+def _ignorable(path: str, patterns: Sequence[str]) -> bool:
+    """git lists a wholly ignored directory as `dir/`; `dir/**` covers it."""
+    if path.endswith("/"):
+        directory = path.rstrip("/")
+        return any(glob_match(directory, p.removesuffix("/**")) for p in patterns if p.endswith("/**"))
+    return any(glob_match(path, p) for p in patterns)
+
+
+def check_diff(
+    ws: Workspace,
+    base: str,
+    *,
+    allowed: Sequence[str],
+    protected: Sequence[str] = (),
+    ignorable: Sequence[str] = (),
+) -> GateResult:
+    """`ignorable`: globs of untracked or ignored files that may stay on disk (build outputs, from the stack pack)."""
     if not ws.is_ancestor(base):
         finding = f"history rewritten: {base} is not an ancestor of HEAD"
         return GateResult(gate="diff", passed=False, summary="1 problem(s)", findings=(finding,))
@@ -41,6 +57,9 @@ def check_diff(ws: Workspace, base: str, *, allowed: Sequence[str], protected: S
             findings.append(f"submodule: {change.path}")
         elif change.new_mode == SYMLINK and _symlink_escapes(ws, change):
             findings.append(f"symlink outside repository: {change.path}")
+    for path in ws.untracked_or_ignored():
+        if not _ignorable(path, ignorable):
+            findings.append(f"untracked or ignored: {path}")
     if findings:
         return GateResult(gate="diff", passed=False, summary=f"{len(findings)} problem(s)", findings=tuple(findings))
     return GateResult(gate="diff", passed=True, summary=f"diff ok ({len(changes)} paths)")

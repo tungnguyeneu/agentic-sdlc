@@ -78,14 +78,16 @@ class GitWorkspace:
 
     def reset_to(self, sha: str) -> None:
         self._git("reset", "--quiet", "--hard", sha)
-        self._git("clean", "-fdxq")
+        self._git("clean", "-ffdxq")  # -ff: also nested repositories
 
     def is_ancestor(self, sha: str) -> bool:
         result = git(["merge-base", "--is-ancestor", sha, "HEAD"], cwd=self._root, home=self._state, check=False)
         return result.returncode == 0
 
     def changed_paths(self, base: str) -> list[ChangedPath]:
-        out = self._git("diff", "--cached", "--raw", "-z", "--no-renames", "--no-ext-diff", base)
+        out = self._git(
+            "diff", "--cached", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", base
+        )
         tokens = out.split(b"\0")
         changes: list[ChangedPath] = []
         for meta, path in zip(tokens[0::2], tokens[1::2], strict=False):
@@ -96,8 +98,45 @@ class GitWorkspace:
         return changes
 
     def added_text(self, base: str) -> str:
-        out = self._git("diff", "--cached", "-U0", "--no-ext-diff", "--no-color", base)
-        lines = out.decode("utf-8", "replace").splitlines()
-        return "\n".join(
-            line[1:] for line in lines if line.startswith("+") and not line.startswith(("+++ b/", "+++ /dev/null"))
+        """Added lines of every changed file, binary or not; diff attributes and textconv are ignored."""
+        out = self._git(
+            "diff",
+            "--cached",
+            "-U0",
+            "--text",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-color",
+            "--ignore-submodules=none",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
         )
+        added: list[str] = []
+        in_hunk = False
+        for line in out.decode("utf-8", "replace").split("\n"):
+            if line.startswith("diff --git "):
+                in_hunk = False
+            elif line.startswith("@@"):
+                in_hunk = True
+            elif in_hunk and line.startswith("+"):
+                added.append(line[1:])
+        return "\n".join(added)
+
+    def untracked_or_ignored(self) -> list[str]:
+        """Files on disk that `add -A` did not stage: untracked, ignored or excluded."""
+        out = self._git("status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all")
+        tokens = out.split(b"\0")
+        paths: list[str] = []
+        i = 0
+        while i < len(tokens):
+            entry = tokens[i]
+            i += 1
+            if len(entry) < 4:
+                continue
+            code, path = entry[:2], _decode(entry[3:])
+            if code[:1] in (b"R", b"C"):
+                i += 1  # rename/copy entries carry the old path as the next token
+            if code in (b"??", b"!!"):
+                paths.append(path)
+        return paths

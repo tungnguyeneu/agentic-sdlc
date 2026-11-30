@@ -10,6 +10,7 @@ from functools import lru_cache
 ALWAYS_PROTECTED: tuple[str, ...] = (
     ".gitmodules",
     ".gitattributes",
+    "**/.gitattributes",
     "Jenkinsfile",
     ".github/**",
     ".gitea/**",
