@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -14,6 +15,9 @@ def _cfg(url: str | None = None) -> Config:
     if url is not None:
         cfg.attributes["database_url"] = url
     return cfg
+
+
+HEAD = ScriptDirectory.from_config(_cfg()).get_current_head()
 
 
 def _version(url: str) -> str | None:
@@ -30,14 +34,14 @@ def _version(url: str) -> str | None:
 def test_upgrade_head_sqlite(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'm.db'}"
     command.upgrade(_cfg(url), "head")
-    assert _version(url) == "0001"
+    assert _version(url) == HEAD
 
 
 def test_upgrade_twice_is_noop(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'm.db'}"
     command.upgrade(_cfg(url), "head")
     command.upgrade(_cfg(url), "head")
-    assert _version(url) == "0001"
+    assert _version(url) == HEAD
 
 
 def test_downgrade_base(tmp_path: Path) -> None:
@@ -51,7 +55,7 @@ def test_url_from_settings_with_percent(tmp_path: Path, monkeypatch: pytest.Monk
     url = f"sqlite:///{tmp_path / 'a%20b.db'}"
     monkeypatch.setenv("SDLC_DATABASE_URL", url)
     command.upgrade(_cfg(), "head")
-    assert _version(url) == "0001"
+    assert _version(url) == HEAD
 
 
 @pytest.mark.postgres
@@ -59,4 +63,4 @@ def test_url_from_settings_with_percent(tmp_path: Path, monkeypatch: pytest.Monk
 def test_upgrade_head_postgres() -> None:
     url = os.environ["SDLC_TEST_DATABASE_URL"]
     command.upgrade(_cfg(url), "head")
-    assert _version(url) == "0001"
+    assert _version(url) == HEAD
