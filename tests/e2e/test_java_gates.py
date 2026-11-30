@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.settings import Settings
 from app.core.states import RunStatus, Stage
 from app.stacks.registry import get_pack
 from app.worker.client import StageReport
@@ -48,14 +49,19 @@ def _edit(path: str, change: Callable[[str], str]) -> Callable[[StageContext], S
 
 
 def _run(
-    tmp: Path, cache: Path, implement: Callable[[StageContext], StageReport] | None = None
+    tmp: Path,
+    cache: Path,
+    implement: Callable[[StageContext], StageReport] | None = None,
+    *,
+    settings: Settings | None = None,
+    config: dict[str, object] | None = None,
 ) -> tuple[RunStatus, RecordingClient]:
     url = make_remote_from_dir(tmp / "remote", SAMPLE)
     work = tmp / "work"
     shared = repo_cache_dir(work, url)
     shared.parent.mkdir(parents=True)
     shared.symlink_to(cache, target_is_directory=True)
-    client = RecordingClient(config=FAST_CAPS, repository_url=url)
+    client = RecordingClient(config=config or FAST_CAPS, repository_url=url)
     pack = get_pack("java", timeout_s=900)
     status = run_worker(
         1,
@@ -63,7 +69,7 @@ def _run(
         workspace_factory=local_workspace_factory(work, author_name="sdlc-bot", author_email="sdlc-bot@localhost"),
         handlers={Stage.IMPLEMENT: implement} if implement else None,
         pack=pack,
-        gate_runner=make_gate_runner(pack, work_dir=work, java_home=_java_home()),
+        gate_runner=make_gate_runner(pack, work_dir=work, java_home=_java_home(), settings=settings),
     )
     return status, client
 

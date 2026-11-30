@@ -1,6 +1,7 @@
-"""The real gate runner: build, style and coverage through the stack pack (architecture §5).
+"""The real gate runner: build, style, coverage and Sonar through the stack pack (architecture §5, §5.1).
 
-Review is an agent stage (a handler); without agents it passes here as skipped.
+Review is an agent stage (a handler); without agents it passes here as skipped. Sonar is skipped while
+`SDLC_SONAR_URL` is unset.
 """
 
 from collections.abc import Callable
@@ -8,12 +9,15 @@ from pathlib import Path
 
 from app.agents.openhands.runner import OpenHandsRunner
 from app.agents.secrets import read_secret_file
+from app.core.repo_config import default_project_key
 from app.core.settings import Settings
 from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, run_build_gate, run_coverage_gate, run_style_gate
 from app.gates.process import CommandResult, build_env, run_command
 from app.gates.red import red_baseline, run_red_gate
+from app.gates.sonar import run_sonar_gate
+from app.gates.sonar_api import SonarClient
 from app.stacks.base import GateName, StackPack
 from app.worker.pipeline import GateRunner, StageContext
 from app.worker.workspaces import repo_cache_dir
@@ -57,10 +61,53 @@ def _gate_context(
     )
 
 
-def make_gate_runner(pack: StackPack, *, work_dir: Path, java_home: Path | None) -> GateRunner:
+def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: Path) -> GateResult:
+    assert settings.sonar_url is not None
+    token_file = settings.sonar_token_file
+    token = read_secret_file(token_file)  # raises when missing or empty: a stage error
+    assert token_file is not None
+    gate_ctx = _gate_context(pack, ctx, "build", work_dir=work_dir, java_home=settings.java_home)
+    project_key = ctx.repo_config.sonar.project_key or default_project_key(ctx.job.repository_url)
+    branch = ctx.job.run_branch if settings.sonar_edition == "enterprise" else None
+    scan = pack.sonar_scan(
+        resolve_build_tool(pack, ctx),
+        ctx.workspace.root,
+        host_url=settings.sonar_url,
+        project_key=project_key,
+        token_file=token_file.resolve(),
+        branch=branch,
+    )
+    run_id = ctx.job.run_id
+    api = SonarClient(settings.sonar_url, token)
+    try:
+        return run_sonar_gate(
+            gate_ctx,
+            scan,
+            api,
+            project_key=project_key,
+            branch=branch,
+            task_timeout_s=settings.sonar_task_timeout_s,
+            lock_path=repo_cache_dir(work_dir, ctx.job.repository_url) / "sonar.lock",
+            lock_timeout_s=settings.build_timeout_s,
+            on_hotspots=lambda md: ctx.client.put_artifact(run_id, f"sonar-hotspots-{ctx.attempt}.md", md.encode()),
+            on_warning=lambda text: ctx.client.log(run_id, Stage.SONAR, "warning", text),
+        )
+    finally:
+        api.close()
+
+
+def make_gate_runner(
+    pack: StackPack, *, work_dir: Path, java_home: Path | None, settings: Settings | None = None
+) -> GateRunner:
+    """`settings` carries the Sonar server; without it (or without `sonar_url`) the Sonar stage is skipped."""
+
     def run(stage: Stage, ctx: StageContext) -> GateResult:
         if stage is Stage.REVIEW:
             return GateResult(gate="review", passed=True, summary="review: skipped (agent stages off)")
+        if stage is Stage.SONAR:
+            if settings is None or settings.sonar_url is None:
+                return GateResult(gate="sonar", passed=True, summary="sonar: skipped (SDLC_SONAR_URL not set)")
+            return _sonar(pack, ctx, settings, work_dir=work_dir)
         if stage not in _GATES:
             return GateResult(gate=stage.value, passed=True, summary=f"{stage}: not checked until M5")
         name, gate_fn = _GATES[stage]

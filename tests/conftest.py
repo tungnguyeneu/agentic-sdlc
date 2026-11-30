@@ -67,10 +67,12 @@ JAVA_TESTS_CACHE = REPO_ROOT / ".cache" / "java-tests"
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Slow or costly tests are opt-in: Java with SDLC_JAVA_TESTS=1, real LLM with SDLC_LLM_TESTS=1."""
+    """Slow or costly tests are opt-in: Java with SDLC_JAVA_TESTS=1, real LLM with SDLC_LLM_TESTS=1, a real Sonar
+    server with SDLC_SONAR_TESTS=1."""
     for marker, variable, what in (
         ("java", "SDLC_JAVA_TESTS", "the Java end-to-end tests"),
         ("llm", "SDLC_LLM_TESTS", "the real-LLM tests"),
+        ("sonar", "SDLC_SONAR_TESTS", "the tests against a real SonarQube server"),
     ):
         if os.environ.get(variable) == "1":
             continue
@@ -94,3 +96,10 @@ def _no_llm_from_dev_env(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
     Environment variables win over `.env`, and a blank model means agent stages are off. Real-LLM tests opt out."""
     if request.node.get_closest_marker("llm") is None:
         monkeypatch.setenv("SDLC_LLM_MODEL", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_sonar_from_dev_env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never scan against the developer's Sonar server from `.env`; real-Sonar tests opt out."""
+    if request.node.get_closest_marker("sonar") is None:
+        monkeypatch.setenv("SDLC_SONAR_URL", "")

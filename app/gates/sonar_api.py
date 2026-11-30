@@ -126,7 +126,7 @@ class SonarClient:
                 raise SonarError(f"analysis task {status}: {task.get('errorMessage', '')}".rstrip(": "))
             if time.monotonic() >= deadline:
                 raise SonarError(f"analysis task still {status} after {timeout_s:g}s")
-            time.sleep(poll_s)
+            time.sleep(min(poll_s, max(0.0, deadline - time.monotonic())))
 
     @staticmethod
     def _branch(params: dict[str, str], branch: str | None) -> dict[str, str]:

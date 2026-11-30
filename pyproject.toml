@@ -51,6 +51,7 @@ markers = [
     "postgres: needs SDLC_TEST_DATABASE_URL",
     "java: needs a JDK 21 and network access to Maven Central and Gradle; runs only with SDLC_JAVA_TESTS=1",
     "llm: calls a real LLM (costs money); needs the SDLC_LLM_* settings; runs only with SDLC_LLM_TESTS=1",
+    "sonar: scans on a real SonarQube server; needs the SDLC_SONAR_* settings; runs only with SDLC_SONAR_TESTS=1",
 ]
 filterwarnings = [
     # Starlette TestClient asks for httpx2; httpx stays until a dependency change is agreed.

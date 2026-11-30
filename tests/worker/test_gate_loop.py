@@ -174,3 +174,27 @@ def test_heartbeat_continues_during_long_stage(factory: Any) -> None:
     assert names[build_started:build_finished].count("heartbeat") >= 3
     assert names[-1] == "finish_run"
     assert "heartbeat" not in names[names.index("finish_run") :]
+
+
+def test_gate_runner_skips_sonar_without_url(tmp_path: Path) -> None:
+    from app.core.settings import Settings
+    from app.core.states import Stage
+    from app.stacks.java import JavaPack
+    from app.worker.gating import make_gate_runner
+    from tests.worker.test_agent_stages import _ctx
+
+    settings = Settings(_env_file=None, sonar_url=None, work_dir=tmp_path)
+    run = make_gate_runner(JavaPack(), work_dir=tmp_path, java_home=None, settings=settings)
+    result = run(Stage.SONAR, _ctx(tmp_path, Stage.SONAR))
+    assert (result.passed, result.summary) == (True, "sonar: skipped (SDLC_SONAR_URL not set)")
+
+
+def test_gate_runner_skips_review(tmp_path: Path) -> None:
+    from app.core.states import Stage
+    from app.stacks.java import JavaPack
+    from app.worker.gating import make_gate_runner
+    from tests.worker.test_agent_stages import _ctx
+
+    run = make_gate_runner(JavaPack(), work_dir=tmp_path, java_home=None)
+    result = run(Stage.REVIEW, _ctx(tmp_path, Stage.REVIEW))
+    assert (result.passed, result.summary) == (True, "review: skipped (agent stages off)")
