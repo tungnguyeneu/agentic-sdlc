@@ -1,0 +1,260 @@
+"""Agent tools with the stage policy checked before every action (architecture §4, design decision M4-2/3).
+
+The SDK's file editor, glob and grep tools keep their behaviour; their executor is wrapped so a denied action never
+reaches it. `run_command` is our own: argv only, no shell, allowlisted prefixes, the scrubbed build environment.
+Tools are registered once, at import; each conversation passes its policy as JSON-serialisable tool params.
+"""
+
+import itertools
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Self
+
+from openhands.sdk import Tool
+from openhands.sdk.tool import Action, Observation, ToolDefinition, ToolExecutor, register_tool
+from openhands.tools.file_editor import FileEditorAction, FileEditorObservation, FileEditorTool
+from openhands.tools.glob import GlobAction, GlobObservation, GlobTool
+from openhands.tools.grep import GrepAction, GrepObservation, GrepTool
+from pydantic import Field
+
+from app.agents.policy import CommandPolicy, PathPolicy
+from app.gates.process import run_command
+
+if TYPE_CHECKING:
+    from openhands.sdk.conversation import LocalConversation
+    from openhands.sdk.conversation.state import ConversationState
+
+TAIL_LINES = 200
+WRITE_COMMANDS = frozenset({"create", "str_replace", "insert", "undo_edit"})
+REGISTRY_NAMES = {
+    "file_editor": "sdlc_file_editor",
+    "glob": "sdlc_glob",
+    "grep": "sdlc_grep",
+    "run_command": "sdlc_run_command",
+}
+
+
+def _seconds(value: float) -> str:
+    return f"{value:g}s"
+
+
+class _Guard(ToolExecutor[Any, Any]):
+    """Runs `check` first; a reason means the inner executor is never called."""
+
+    def __init__(
+        self,
+        inner: ToolExecutor[Any, Any],
+        check: Callable[[Any], str | None],
+        deny: Callable[[Any, str], Observation],
+        before: Callable[[Any], None] | None = None,
+    ) -> None:
+        self._inner = inner
+        self._check = check
+        self._deny = deny
+        self._before = before
+
+    def __call__(self, action: Any, conversation: "LocalConversation | None" = None) -> Any:
+        reason = self._check(action)
+        if reason is not None:
+            return self._deny(action, f"denied: {reason}")
+        if self._before is not None:
+            self._before(action)
+        return self._inner(action, conversation)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def interrupt(self) -> None:
+        self._inner.interrupt()
+
+
+def _guarded[T: ToolDefinition[Any, Any]](
+    tools: Sequence[T],
+    check: Callable[[Any], str | None],
+    deny: Callable[[Any, str], Observation],
+    before: Callable[[Any], None] | None = None,
+) -> list[T]:
+    guarded: list[T] = []
+    for tool in tools:
+        if tool.executor is None:
+            raise ValueError(f"tool {tool.name} has no executor")
+        guarded.append(tool.set_executor(_Guard(tool.executor, check, deny, before)))
+    return guarded
+
+
+def _policy(conv_state: "ConversationState", writable: Sequence[str] = (), protected: Sequence[str] = ()) -> PathPolicy:
+    return PathPolicy(Path(conv_state.workspace.working_dir), writable=writable, protected=protected)
+
+
+class SdlcFileEditorTool(FileEditorTool):
+    @classmethod
+    def create(  # type: ignore[override]
+        cls, conv_state: "ConversationState", *, writable: Sequence[str] = (), protected: Sequence[str] = ()
+    ) -> Sequence[FileEditorTool]:
+        policy = _policy(conv_state, writable, protected)
+
+        def check(action: FileEditorAction) -> str | None:
+            if action.command in WRITE_COMMANDS:
+                return policy.check_write(action.path)
+            return policy.check_read(action.path)
+
+        def deny(action: FileEditorAction, text: str) -> Observation:
+            return FileEditorObservation.from_text(text, is_error=True, command=action.command, path=action.path)
+
+        def make_parents(action: FileEditorAction) -> None:
+            """The SDK editor does not create directories; agents without a shell need new packages too.
+            Only runs after the write was allowed, so every created directory lies inside the repository."""
+            if action.command == "create":
+                Path(conv_state.workspace.working_dir, action.path).parent.mkdir(parents=True, exist_ok=True)
+
+        return _guarded(FileEditorTool.create(conv_state), check, deny, make_parents)
+
+
+class SdlcGlobTool(GlobTool):
+    @classmethod
+    def create(cls, conv_state: "ConversationState") -> Sequence[GlobTool]:  # type: ignore[override]
+        policy = _policy(conv_state)
+        root = conv_state.workspace.working_dir
+
+        def deny(action: GlobAction, text: str) -> Observation:
+            search = action.path or root
+            return GlobObservation.from_text(text, is_error=True, files=[], pattern=action.pattern, search_path=search)
+
+        return _guarded(GlobTool.create(conv_state), lambda a: policy.check_read(a.path or root), deny)
+
+
+class SdlcGrepTool(GrepTool):
+    @classmethod
+    def create(cls, conv_state: "ConversationState") -> Sequence[GrepTool]:  # type: ignore[override]
+        policy = _policy(conv_state)
+        root = conv_state.workspace.working_dir
+
+        def deny(action: GrepAction, text: str) -> Observation:
+            search = action.path or root
+            return GrepObservation.from_text(
+                text, is_error=True, matches=[], pattern=action.pattern, search_path=search
+            )
+
+        return _guarded(GrepTool.create(conv_state), lambda a: policy.check_read(a.path or root), deny)
+
+
+class RunCommandAction(Action):
+    argv: list[str] = Field(
+        min_length=1,
+        description='The command as a list of arguments, e.g. ["./gradlew", "test"]. No shell: no pipes, redirects '
+        "or `&&`.",
+    )
+    timeout_s: float | None = Field(default=None, gt=0, description="Optional time limit in seconds.")
+
+
+class RunCommandObservation(Observation):
+    pass
+
+
+RUN_COMMAND_DESCRIPTION = """Run one command in the repository root and return its exit code and the last 200 lines
+of output. Only the build tool and read-only git commands are allowed; anything else is denied. There is no shell:
+pass the program and its arguments as a list."""
+
+
+class _RunCommandExecutor(ToolExecutor[RunCommandAction, RunCommandObservation]):
+    def __init__(
+        self,
+        *,
+        cwd: Path,
+        policy: CommandPolicy,
+        env: Mapping[str, str],
+        timeout_s: float,
+        log_dir: Path,
+        log_prefix: str,
+    ) -> None:
+        self._cwd = cwd
+        self._policy = policy
+        self._env = dict(env)
+        self._timeout_s = timeout_s
+        self._log_dir = log_dir
+        self._log_prefix = log_prefix
+        self._count = itertools.count(1)
+
+    def __call__(
+        self, action: RunCommandAction, conversation: "LocalConversation | None" = None
+    ) -> RunCommandObservation:
+        reason = self._policy.check(action.argv)
+        if reason is not None:
+            return RunCommandObservation.from_text(f"denied: {reason}", is_error=True)
+        timeout = min(action.timeout_s or self._timeout_s, self._timeout_s)
+        log_path = self._log_dir / f"{self._log_prefix}-{next(self._count)}.log"
+        try:
+            result = run_command(
+                action.argv, cwd=self._cwd, env=self._env, timeout_s=timeout, log_path=log_path, tail_lines=TAIL_LINES
+            )
+        except OSError as exc:
+            return RunCommandObservation.from_text(f"cannot run {action.argv[0]}: {exc.strerror or exc}", is_error=True)
+        if result.timed_out:
+            return RunCommandObservation.from_text(f"timed out after {_seconds(timeout)}", is_error=True)
+        return RunCommandObservation.from_text(f"exit code: {result.exit_code}\n{result.output_tail}")
+
+
+class RunCommandTool(ToolDefinition[RunCommandAction, RunCommandObservation]):
+    @classmethod
+    def create(
+        cls,
+        conv_state: "ConversationState",
+        *,
+        prefixes: Sequence[Sequence[str]] = (),
+        env: Mapping[str, str] | None = None,
+        timeout_s: float = 1800,
+        log_dir: str = "",
+        log_prefix: str = "agent",
+    ) -> Sequence[Self]:
+        executor = _RunCommandExecutor(
+            cwd=Path(conv_state.workspace.working_dir),
+            policy=CommandPolicy(prefixes),
+            env=env or {},
+            timeout_s=timeout_s,
+            log_dir=Path(log_dir),
+            log_prefix=log_prefix,
+        )
+        return [
+            cls(
+                action_type=RunCommandAction,
+                observation_type=RunCommandObservation,
+                description=RUN_COMMAND_DESCRIPTION,
+                executor=executor,
+            )
+        ]
+
+
+register_tool(REGISTRY_NAMES["file_editor"], SdlcFileEditorTool)
+register_tool(REGISTRY_NAMES["glob"], SdlcGlobTool)
+register_tool(REGISTRY_NAMES["grep"], SdlcGrepTool)
+register_tool(REGISTRY_NAMES["run_command"], RunCommandTool)
+
+
+def tool_specs(
+    tools: Sequence[str],
+    *,
+    writable: Sequence[str],
+    protected: Sequence[str],
+    prefixes: Sequence[Sequence[str]],
+    env: Mapping[str, str],
+    timeout_s: float,
+    log_dir: Path,
+    log_prefix: str,
+) -> list[Tool]:
+    """Profile tool names to SDK tool specs, each carrying the stage's policy."""
+    params: dict[str, dict[str, Any]] = {
+        "file_editor": {"writable": list(writable), "protected": list(protected)},
+        "glob": {},
+        "grep": {},
+        "run_command": {
+            "prefixes": [list(p) for p in prefixes],
+            "env": dict(env),
+            "timeout_s": timeout_s,
+            "log_dir": str(log_dir),
+            "log_prefix": log_prefix,
+        },
+    }
+    unknown = [t for t in tools if t not in REGISTRY_NAMES]
+    if unknown:
+        raise ValueError(f"unknown agent tools: {unknown}")
+    return [Tool(name=REGISTRY_NAMES[t], params=params[t]) for t in tools]
