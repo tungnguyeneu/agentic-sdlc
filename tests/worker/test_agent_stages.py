@@ -142,3 +142,84 @@ def test_tests_stage_agent_failure_skips_red_check(tmp_path: Path) -> None:
     outcome = make_agent_handlers(_deps(FakeRunner(result=result), red))[Stage.TESTS](_ctx(tmp_path, Stage.TESTS))
     assert isinstance(outcome, StageReport) and outcome.summary == "agent stopped: stuck"
     assert red.events == ["prepare"]
+
+
+def _formatter_deps(runner: FakeRunner, calls: list[str], exit_code: int | None = 0) -> AgentStageDeps:
+    from app.gates.process import CommandResult
+
+    def formatter(ctx: StageContext, name: str) -> CommandResult:
+        calls.append(name)
+        return CommandResult(
+            exit_code=exit_code, timed_out=exit_code is None, duration_s=0.1, output_tail="", log_path=Path("x")
+        )
+
+    return AgentStageDeps(
+        runner_factory=lambda ctx, prefix: runner,
+        pack=JavaPack(),
+        build_tool=lambda ctx: "gradle",
+        red_gate=FakeRedGate(),
+        formatter=formatter,
+    )
+
+
+def _implement_ctx(tmp_path: Path, *, formatter: str = "none", feedback: str | None = None) -> StageContext:
+    from dataclasses import replace
+
+    from app.core.repo_config import load_repo_config
+
+    ctx = _ctx(tmp_path, Stage.IMPLEMENT, feedback=feedback)
+    _write_plan(VALID)(ctx.workspace.root)  # type: ignore[operator]
+    return replace(ctx, repo_config=load_repo_config({"formatter": formatter}))
+
+
+def test_implement_prompt_has_plan_and_feedback(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    ctx = _implement_ctx(tmp_path, feedback="# Feedback 2\n\n## Coverage\n\n- lines 3, 4\n")
+    report = make_agent_handlers(_deps(runner))[Stage.IMPLEMENT](ctx)
+    assert isinstance(report, StageReport) and report.passed and report.input_tokens == 100
+    profile, prompt = runner.calls[0]
+    assert profile.role == "implementer"
+    assert profile.writable == JavaPack().allowlist(Stage.IMPLEMENT)
+    assert "src/test/**" in profile.protected
+    assert "# Feedback 2" in prompt and '"Farewell"' in prompt
+    assert "Do not edit tests" in prompt
+
+
+def test_implement_runs_formatter_when_configured(tmp_path: Path) -> None:
+    calls: list[str] = []
+    ok = make_agent_handlers(_formatter_deps(FakeRunner(), calls))[Stage.IMPLEMENT](
+        _implement_ctx(tmp_path, formatter="spotless")
+    )
+    assert isinstance(ok, StageReport) and ok.passed and calls == ["spotless"]
+    failed = make_agent_handlers(_formatter_deps(FakeRunner(), calls, exit_code=1))[Stage.IMPLEMENT](
+        _implement_ctx(tmp_path / "b", formatter="spotless")
+    )
+    assert isinstance(failed, StageReport)
+    assert (failed.passed, failed.summary) == (False, "formatter failed (exit code 1)")
+    timed_out = make_agent_handlers(_formatter_deps(FakeRunner(), calls, exit_code=None))[Stage.IMPLEMENT](
+        _implement_ctx(tmp_path / "c", formatter="spotless")
+    )
+    assert isinstance(timed_out, StageReport) and timed_out.summary == "formatter timed out"
+
+
+def test_implement_skips_formatter_by_default(tmp_path: Path) -> None:
+    calls: list[str] = []
+    make_agent_handlers(_formatter_deps(FakeRunner(), calls))[Stage.IMPLEMENT](_implement_ctx(tmp_path))
+    assert calls == []
+
+
+def test_make_formatter_runs_pack_command(tmp_path: Path) -> None:
+    import stat
+
+    from app.worker.gating import make_formatter
+
+    ctx = _implement_ctx(tmp_path, formatter="spotless")
+    root = ctx.workspace.root
+    (root / "build.gradle").write_text("plugins { id 'java' }\n")
+    wrapper = root / "gradlew"
+    wrapper.write_text('#!/bin/sh\necho "$@" > formatted.txt\n')
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    result = make_formatter(JavaPack(), work_dir=tmp_path / "work", java_home=None)(ctx, "spotless")
+    assert result.exit_code == 0
+    assert (root / "formatted.txt").read_text() == "--no-daemon --console=plain spotlessApply\n"
+    assert result.log_path == ctx.workspace.state_dir / "logs" / "formatter-1.log"

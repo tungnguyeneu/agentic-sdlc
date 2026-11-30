@@ -9,7 +9,7 @@ from pathlib import Path
 from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, run_build_gate, run_coverage_gate, run_style_gate
-from app.gates.process import build_env
+from app.gates.process import CommandResult, build_env, run_command
 from app.gates.red import red_baseline, run_red_gate
 from app.stacks.base import GateName, StackPack
 from app.worker.pipeline import GateRunner, StageContext
@@ -85,3 +85,21 @@ class PackRedGate:
 
 def make_red_gate(pack: StackPack, *, work_dir: Path, java_home: Path | None) -> PackRedGate:
     return PackRedGate(pack, work_dir=work_dir, java_home=java_home)
+
+
+def make_formatter(
+    pack: StackPack, *, work_dir: Path, java_home: Path | None
+) -> Callable[[StageContext, str], CommandResult]:
+    """The repo's formatter (code, not agent), run as the last step of Implement (architecture §3)."""
+
+    def run(ctx: StageContext, name: str) -> CommandResult:
+        build_tool = resolve_build_tool(pack, ctx)
+        return run_command(
+            pack.formatter(build_tool, name),
+            cwd=ctx.workspace.root,
+            env=command_env(pack, ctx, work_dir=work_dir, java_home=java_home),
+            timeout_s=pack.gate("build", build_tool).timeout_s,
+            log_path=ctx.workspace.state_dir / "logs" / f"formatter-{ctx.attempt}.log",
+        )
+
+    return run

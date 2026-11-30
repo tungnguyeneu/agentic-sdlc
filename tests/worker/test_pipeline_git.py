@@ -94,3 +94,28 @@ def test_workspace_layout(tmp_path: Path) -> None:
     assert (tmp_path / "runs" / "1" / "state").is_dir()
     with pytest.raises(FileExistsError):
         factory(job)
+
+
+def test_build_file_change_flagged(tmp_path: Path) -> None:
+    from app.stacks.java import JavaPack
+
+    def implement(ctx: StageContext) -> StageReport:
+        path = ctx.workspace.root / "build.gradle"
+        path.write_text(path.read_text() + "dependencies { implementation 'org.example:lib:1.0' }\n")
+        return StageReport(stage=ctx.stage, passed=True)
+
+    client, factory, _repo = _setup(tmp_path)
+    status = run_worker(1, client, workspace_factory=factory, handlers={Stage.IMPLEMENT: implement}, pack=JavaPack())  # type: ignore[arg-type]
+    assert status is RunStatus.DONE
+    artifacts = {a[1]: a[2].decode() for a in client.names("put_artifact")}
+    assert "build.gradle" in artifacts["build-files-1.md"]
+    warnings = [a[3] for a in client.names("log") if a[2] == "warning"]
+    assert "build files changed: build.gradle" in warnings
+
+
+def test_no_build_file_flag_without_change(tmp_path: Path) -> None:
+    from app.stacks.java import JavaPack
+
+    client, factory, _repo = _setup(tmp_path)
+    assert run_worker(1, client, workspace_factory=factory, pack=JavaPack()) is RunStatus.DONE  # type: ignore[arg-type]
+    assert not [a for a in client.names("put_artifact") if a[1].startswith("build-files")]

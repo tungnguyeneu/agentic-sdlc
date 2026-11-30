@@ -133,6 +133,18 @@ def _heartbeating(client: ControlPlaneClient, run_id: int, interval_s: float) ->
         thread.join()
 
 
+def _flag_build_files(
+    client: ControlPlaneClient, ws: Workspace, run_id: int, base_sha: str, attempt: int, pack: StackPack
+) -> None:
+    """Build-file changes are flagged for the pre-PR approval (architecture §3); there is no automated check in V1."""
+    changed = sorted({c.path for c in ws.changed_paths(base_sha) if c.path in pack.dependency_files})
+    if not changed:
+        return
+    body = "# Build files changed\n\nReview these at the pre-PR approval:\n\n" + "".join(f"- {p}\n" for p in changed)
+    client.put_artifact(run_id, f"build-files-{attempt}.md", body.encode())
+    client.log(run_id, Stage.IMPLEMENT, "warning", f"build files changed: {', '.join(changed)}")
+
+
 def _escalate_budget(client: ControlPlaneClient, run_id: int, stage: Stage, used: int, limit: int) -> RunStatus:
     error = f"token budget exceeded: {used} > {limit}"
     client.log(run_id, stage, "warning", error)
@@ -222,6 +234,8 @@ def run_worker(
             checkpoint = report.checkpoint_sha
             feedback.pop(stage, None)
             client.stage_finished(run_id, report)
+            if stage is Stage.IMPLEMENT and pack is not None:
+                _flag_build_files(client, ws, run_id, base_sha, attempts[stage], pack)
             if tokens > config.budgets.max_tokens:
                 return _escalate_budget(client, run_id, stage, tokens, config.budgets.max_tokens)
             continue

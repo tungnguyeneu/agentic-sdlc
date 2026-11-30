@@ -134,5 +134,34 @@ def _tests_stage(deps: AgentStageDeps) -> StageHandler:
     return handle
 
 
+def implement_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
+    build = " ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv)
+    return (
+        f"# Request\n\n{ctx.job.request_text}\n\n"
+        f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
+        f"# Build command\n\n`{build}`\n\n"
+        "# Rules\n\nDo not edit tests. Make the failing tests pass by implementing the stubs and the plan.\n"
+        f"{_feedback_section(ctx)}"
+    )
+
+
+def _implement_stage(deps: AgentStageDeps) -> StageHandler:
+    def handle(ctx: StageContext) -> StageReport | StageOutcome:
+        result, report = _run_agent(ctx, deps, "implementer", implement_prompt(ctx, deps))
+        if not report.passed or ctx.repo_config.formatter == "none":
+            return report
+        if deps.formatter is None:
+            raise ValueError(f"formatter {ctx.repo_config.formatter!r} configured but this worker has no formatter")
+        command = deps.formatter(ctx, ctx.repo_config.formatter)
+        if command.timed_out:
+            return StageReport(stage=ctx.stage, passed=False, summary="formatter timed out", **_usage(result))
+        if command.exit_code != 0:
+            summary = f"formatter failed (exit code {command.exit_code})"
+            return StageReport(stage=ctx.stage, passed=False, summary=summary, **_usage(result))
+        return report
+
+    return handle
+
+
 def make_agent_handlers(deps: AgentStageDeps) -> dict[Stage, StageHandler]:
-    return {Stage.PLAN: _plan_stage(deps), Stage.TESTS: _tests_stage(deps)}
+    return {Stage.PLAN: _plan_stage(deps), Stage.TESTS: _tests_stage(deps), Stage.IMPLEMENT: _implement_stage(deps)}
