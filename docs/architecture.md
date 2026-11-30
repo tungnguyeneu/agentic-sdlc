@@ -51,7 +51,7 @@ to their own (§3.1).
 | 5 | Style | Code (Checkstyle, check-only) | — | Zero violations |
 | 6 | Coverage | Code (JaCoCo, diff coverage) | — | Changed lines covered ≥ configured threshold (default 90%) |
 | 7 | Review | Reviewer agent, fresh context, read-only | — | No blocking findings (structured JSON) |
-| 8 | Sonar | Code (local Sonar scan, no token) | — | Quality gate passed |
+| 8 | Sonar | Code (scan on the configured SonarQube, §5.1) | — | Zero open issues on changed lines |
 | 9 | Commit + PR | Code (worker pushes, control plane creates PR); PR text by agent | — | **Human approval** before push and PR creation |
 
 Rules:
@@ -149,8 +149,32 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
   Gate commands are run by worker code, never by the agent. A build runs untrusted code (build scripts, tests,
   plugins); reports are treated as untrusted input.
 - Parsers: JUnit XML, Checkstyle XML or SARIF, JaCoCo or Cobertura XML or lcov (diff coverage against the changed
-  lines of the verified diff), Sonar results from the local scan. XML is parsed with `defusedxml`, with size limits.
+  lines of the verified diff), Sonar issues read from the SonarQube Web API (§5.1). XML is parsed with `defusedxml`,
+  with size limits.
 - Agent shell commands run with a scrubbed environment.
+
+### 5.1 Sonar gate
+Goal: a branch that passes this gate shows no new Sonar issues when the team's CI (e.g. Jenkins) analyses the PR.
+CI does not block merges on Sonar, but the platform holds AI-written code to a clean standard.
+- **Parity with CI** depends on four things: the same rules (quality profile), a close analyzer version, the same
+  analysis settings, and compiled classes. Analysis settings (`sonar.exclusions`, other `sonar.*` properties) live in
+  the target repo, so CI and the platform share them. The scan command comes from the stack pack; the Java pack uses
+  the repo's own Gradle/Maven Sonar plugin when present (as CI does) and runs after the build, so `.class` files exist.
+- **Server:** `sonar.edition` selects the server type. Logic is the same for both; only scan parameters differ.
+  - `community` (default, dev Compose): one project per target repo; runs overwrite each other's analysis. No token.
+  - `enterprise` (later): branch analysis with `sonar.branch.name=<run branch>`, so runs never overwrite `main`.
+    Needs an analysis token, delivered as a file like the other worker secrets (§12.2).
+- **Gate rule (plain code):** after the scan, worker code waits for the server's background task (task id from
+  `report-task.txt`), reads open issues for the analysed branch through `api/issues/search`, and keeps those located on
+  the run's changed lines (the same changed-line set as the coverage gate). File-level issues count when the file was
+  added by the run. All types and severities count. Any kept issue fails the gate, and the issues go to
+  `feedback-N.md`. The server's quality gate status is recorded as information only.
+- **Security hotspots** on changed lines do not fail the gate (reviewing a hotspot is a human decision); they are
+  listed at the pre-PR approval.
+- Sonar runs one scan at a time per target repo (a per-repo lock), so results are read before another run overwrites
+  them.
+- **Quality profile:** the local server uses the team's profile when one can be exported (Quality Profiles → Back up,
+  then Restore locally); otherwise the built-in *Sonar way*. Without the team's profile, parity is approximate.
 
 ## 6. Human in the loop
 
@@ -224,7 +248,8 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 | `POST /internal/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
 
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
-- Sonar runs locally and needs no token; results are read from the local scan.
+- Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1); the local Community server
+  needs no token.
 - `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
 
 ## 10. Run state machine
@@ -326,7 +351,7 @@ coverage: { mode: diff, threshold: 0.90 }
 autonomy: supervised        # supervised | standard | autonomous
 retry_caps: { build: 3, style: 3, coverage: 3, review: 3, sonar: 3, global: 6 }
 budgets: { max_tokens: 2000000, max_minutes: 120 }
-sonar: { project_key: my-service }
+sonar: { project_key: my-service }   # server URL and edition are platform settings (SDLC_SONAR_URL, SDLC_SONAR_EDITION)
 optional_gates: { approve_tests: false, mutation_testing: false }
 ```
 
@@ -355,8 +380,10 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - Traceability chain: idea → story → scenario → test → commit → PR → build → release → deployment.
 
 ## 16. Open questions
-- Local Sonar (Community Build) analyses one branch per project: per-run project keys, or accept overwrites? (M5)
-- Local Sonar setup: server/edition, PR or branch analysis.
+- Sonar parity: can the team's quality profile be exported? Which SonarQube version does CI use (pin the local
+  analyzer close to it)?
+- Sonar on Enterprise: how the analysis token reaches the scanner without an environment variable or command-line
+  argument.
 - Later: automated "dependency declarations only" check for Gradle (Groovy / Kotlin DSL), Maven, Python, npm.
 - After the PoC: how replacing terminal/file tools fits the OpenHands SDK (custom tools vs. custom workspace).
 - LLM provider and model for the PoC.
@@ -378,6 +405,10 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - 2026-11-30: The implementer may change dependency declarations; resolution only through the configured package registry;
   V1 relies on human review of build-file diffs at the pre-PR approval (no automated check).
 - 2026-11-30: Coverage gate uses diff coverage on changed lines (default 90%).
+- 2026-11-30: Sonar gate fails on any open issue on the run's changed lines, all types and severities, so CI shows no
+  new issues on the PR; quality gate status is information only; hotspots go to the pre-PR approval. Server edition is
+  switchable: Community locally (one project per repo, no token), Enterprise later (branch analysis, token as a file).
+  Supersedes "quality gate passed".
 - 2026-11-30: Stage 5 is Checkstyle check-only; an optional formatter runs as the last step of Implement.
 - 2026-11-30: Stubs are policed by the red gate (every new test must fail with an assertion error or
   `UnsupportedOperationException`), not by a "signatures only" code check.

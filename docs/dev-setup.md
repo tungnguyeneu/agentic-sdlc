@@ -110,8 +110,10 @@ docker compose -f dev/compose.yaml ps
 1. Open `http://localhost:9000`, log in as `admin` / `admin`, set a new password.
 2. Administration → Configuration → General Settings → Security: turn off **Force user authentication**, so local
    scans need no token. Acceptable only because SonarQube listens on `127.0.0.1`.
-3. Community Build analyses one branch per project. For the PoC, either use a project key per run
-   (`<project>-run-<id>`) or accept that runs overwrite each other. Decide in M5.
+3. Community Build analyses one branch per project. The platform uses one project per target repo and reads each
+   run's issues right after its scan (architecture §5.1).
+4. Quality profile, for parity with CI: if you can export the team's Java profile (Quality Profiles → Back up), restore
+   it here and set it as default for Java. Otherwise keep the built-in *Sonar way*.
 
 ### 4.4 LLM
 - Get an API key from your provider and set a **spending limit** on it. V1 has no sandbox: the agent can read this key.
@@ -125,6 +127,7 @@ SDLC_GIT_BASE_URL=http://localhost:3000
 SDLC_GIT_TOKEN=...            # sdlc-bot, push to agent/* branches
 SDLC_GIT_API_TOKEN=...        # control plane, PR creation
 SDLC_SONAR_URL=http://localhost:9000
+SDLC_SONAR_EDITION=community   # community | enterprise
 SDLC_LLM_MODEL=...
 SDLC_LLM_BASE_URL=...
 SDLC_LLM_API_KEY=...
@@ -154,7 +157,7 @@ Worker (dev): started in-process by `InProcessLauncher` when a run is created, o
 | M2 | clone, checkpoints, diff gate on `samples/spring-sample` | local bare repo as remote (no Gitea yet) |
 | M3 | gates on the sample repo: `main` green, a broken branch red with correct `feedback-N.md` | JDK 21 |
 | M4 | spec → feature implemented on the sample repo, gates green | LLM key |
-| M5 | review agent + Sonar quality gate | `sonarqube` |
+| M5 | review agent + Sonar gate (no open issues on changed lines) | `sonarqube` |
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea | `gitea` |
 | M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8100` |
 | M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |

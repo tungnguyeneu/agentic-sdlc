@@ -63,7 +63,8 @@ Done when: from a written spec, the sample repo gets a feature implemented with 
 
 ## M5 — Review and Sonar
 - Reviewer agent (fresh, read-only) returning validated JSON findings; routes back to implement.
-- Sonar gate: local scan, no token, quality gate result read locally.
+- Sonar gate (architecture §5.1): scan on the local Community server, read issues through the Web API, fail on any
+  open issue on changed lines; `SDLC_SONAR_EDITION` switch with the Enterprise branch parameters stubbed.
 - Optional failure triage call.
 
 Done when: a full run reaches "ready for PR" with review and Sonar green.
