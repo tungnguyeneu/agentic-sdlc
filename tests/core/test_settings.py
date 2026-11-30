@@ -1,0 +1,27 @@
+from pathlib import Path
+
+import pytest
+
+from app.core.settings import Settings
+
+
+def test_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SDLC_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SDLC_LOCAL_USER", raising=False)
+    s = Settings(_env_file=None)
+    assert s.database_url == "postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc"
+    assert s.local_user == "me"
+
+
+def test_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SDLC_DATABASE_URL", "sqlite:///x.db")
+    assert Settings(_env_file=None).database_url == "sqlite:///x.db"
+
+
+def test_unknown_future_variables_are_ignored(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("SDLC_LOCAL_USER", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("SDLC_GIT_TOKEN=abc\nSDLC_LLM_API_KEY=xyz\nSDLC_LOCAL_USER=alice\n")
+    monkeypatch.setenv("SDLC_SONAR_URL", "http://localhost:9000")
+    s = Settings(_env_file=env)
+    assert s.local_user == "alice"
