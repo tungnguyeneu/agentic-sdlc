@@ -246,3 +246,97 @@ def test_tests_stage_formats_before_red_check(tmp_path: Path) -> None:
         replace(_ctx(tmp_path / "b", Stage.TESTS), repo_config=load_repo_config({"formatter": "spotless"}))
     )
     assert isinstance(report, StageReport) and report.summary == "formatter failed (exit code 1)"
+
+
+REVIEW_OK = {
+    "summary": "fine",
+    "criteria": [{"id": "AC-1", "status": "met"}, {"id": "AC-2", "status": "met"}],
+    "findings": [{"severity": "suggestion", "title": "rename"}],
+}
+REVIEW_BLOCKING = {**REVIEW_OK, "findings": [{"severity": "blocking", "file": "A.java", "line": 2, "title": "NPE"}]}
+
+
+class ReviewRunner(FakeRunner):
+    """Writes the scripted review (None: nothing) to the bound `review_output`, one entry per call."""
+
+    def __init__(self, *reviews: object) -> None:
+        super().__init__()
+        self.reviews = list(reviews)
+
+    def run(self, profile, prompt, workdir, on_event, session_id=None):  # type: ignore[no-untyped-def]
+        result = super().run(profile, prompt, workdir, on_event, session_id)
+        review = self.reviews.pop(0) if len(self.reviews) > 1 else self.reviews[0]
+        if review is not None:
+            assert profile.review_output is not None
+            Path(profile.review_output).write_text(json.dumps(review))
+        return result
+
+
+def _review_ctx(tmp_path: Path, *, attempt: int = 1) -> StageContext:
+    ctx = _ctx(tmp_path, Stage.REVIEW, attempt=attempt)
+    (ctx.workspace.root / ".sdlc").mkdir()
+    (ctx.workspace.root / PLAN_PATH).write_text(json.dumps(VALID))
+    return ctx
+
+
+def test_reviewer_profile_loads() -> None:
+    from app.agents.profiles import load_profile
+
+    profile = load_profile("reviewer")
+    assert profile.read_only and "submit_review" in profile.tools and "run_command" not in profile.tools
+    assert "submit_review" in profile.system_text()
+
+
+def test_review_prompt_contains_diff_and_criteria(tmp_path: Path) -> None:
+    from app.worker.agent_stages import review_prompt
+
+    ctx = _review_ctx(tmp_path)
+    prompt = review_prompt(ctx, "diff --git a/A.java b/A.java\n+x", False, ["AC-1", "AC-2"])
+    assert "# Diff" in prompt and "+x" in prompt and "AC-1, AC-2" in prompt and "# Run base" in prompt
+    assert "truncated" not in prompt
+    assert "truncated" in review_prompt(ctx, "d", True, ["AC-1"])
+
+
+def test_review_stage_passes(tmp_path: Path) -> None:
+    runner = ReviewRunner(REVIEW_OK)
+    ctx = _review_ctx(tmp_path)
+    outcome = make_agent_handlers(_deps(runner))[Stage.REVIEW](ctx)
+    assert isinstance(outcome, StageOutcome)
+    assert outcome.report.passed and outcome.gate is not None and outcome.gate.passed
+    assert outcome.report.summary == "review: 0 blocking, 1 suggestion(s); 2/2 criteria met"
+    assert (outcome.report.input_tokens, outcome.report.output_tokens) == (100, 20)
+    artifacts = {a[1]: a[2] for a in _client(ctx).names("put_artifact")}
+    assert json.loads(artifacts["review-1.json"])["summary"] == "fine"
+
+
+def test_review_stage_blocking_is_gate_verdict(tmp_path: Path) -> None:
+    outcome = make_agent_handlers(_deps(ReviewRunner(REVIEW_BLOCKING)))[Stage.REVIEW](_review_ctx(tmp_path))
+    assert isinstance(outcome, StageOutcome)
+    assert outcome.gate is not None and not outcome.gate.passed and outcome.gate.gate == "review"
+    assert not outcome.report.passed
+
+
+def test_review_stage_retries_once_without_submission(tmp_path: Path) -> None:
+    runner = ReviewRunner(None, REVIEW_OK)
+    outcome = make_agent_handlers(_deps(runner))[Stage.REVIEW](_review_ctx(tmp_path))
+    assert isinstance(outcome, StageOutcome) and outcome.report.passed
+    assert len(runner.calls) == 2
+    assert (outcome.report.input_tokens, outcome.report.output_tokens, outcome.report.cost_usd) == (200, 40, 1.0)
+
+
+def test_review_stage_no_submission_fails(tmp_path: Path) -> None:
+    runner = ReviewRunner(None)
+    report = make_agent_handlers(_deps(runner))[Stage.REVIEW](_review_ctx(tmp_path))
+    assert isinstance(report, StageReport)
+    assert (report.passed, report.summary) == (False, "review: no review submitted")
+    assert len(runner.calls) == 2
+
+
+def test_review_profile_bound_read_only(tmp_path: Path) -> None:
+    runner = ReviewRunner(REVIEW_OK)
+    make_agent_handlers(_deps(runner))[Stage.REVIEW](_review_ctx(tmp_path, attempt=3))
+    profile = runner.calls[0][0]
+    assert profile.writable == () and profile.commands == ()
+    assert profile.criteria_ids == ("AC-1", "AC-2")
+    assert profile.review_output is not None and profile.review_output.endswith("review-3-1.json")
+    assert not Path(profile.review_output).is_relative_to(tmp_path / "repo")

@@ -1,26 +1,32 @@
-"""Agent stage handlers: Plan, Tests (red) and Implement (architecture §3, §4).
+"""Agent stage handlers: Plan, Tests (red), Implement and Review (architecture §3, §4).
 
 Each handler runs one agent session through an `AgentRunner`, then its own plain-code check. Prompts are built here
 by code from the job, the plan file and the feedback; the agent never decides what runs next.
 """
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol, TypedDict
 
 from app.agents.base import AgentEvent, AgentResult, AgentRunner
 from app.agents.plan import PlanDoc
 from app.agents.profiles import load_profile
+from app.agents.review import ReviewDoc
 from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.plan import PLAN_PATH, check_plan
 from app.gates.process import CommandResult
+from app.gates.review import review_verdict
 from app.stacks.base import StackPack
 from app.worker.client import StageReport
 from app.worker.pipeline import StageContext, StageHandler, StageOutcome
 
 RunnerFactory = Callable[[StageContext, str], AgentRunner]
+REVIEW_ATTEMPTS = 2  # a reviewer that finishes without submitting gets one fresh retry (M5 design decision 5)
+MAX_REVIEW_DIFF_CHARS = 100_000
 
 
 class RedGate(Protocol):
@@ -56,19 +62,32 @@ def _usage(result: AgentResult) -> _Usage:
     }
 
 
-def _run_agent(ctx: StageContext, deps: AgentStageDeps, role: str, prompt: str) -> tuple[AgentResult, StageReport]:
+def _run_agent(
+    ctx: StageContext,
+    deps: AgentStageDeps,
+    role: str,
+    prompt: str,
+    *,
+    review_output: Path | None = None,
+    criteria_ids: Sequence[str] = (),
+    log_prefix: str | None = None,
+) -> tuple[AgentResult, StageReport]:
     """Runs the role's agent with the stage policy from the pack. The report is failed unless the agent finished."""
     profile = load_profile(role)
     commands = deps.pack.agent_commands(deps.build_tool(ctx)) if "run_command" in profile.tools else ()
     profile = profile.bind(
-        writable=deps.pack.allowlist(ctx.stage), protected=deps.pack.protected(ctx.stage), commands=commands
+        writable=deps.pack.allowlist(ctx.stage),
+        protected=deps.pack.protected(ctx.stage),
+        commands=commands,
+        review_output=str(review_output) if review_output is not None else None,
+        criteria_ids=tuple(criteria_ids),
     )
     run_id, stage = ctx.job.run_id, ctx.stage
 
     def on_event(event: AgentEvent) -> None:
         ctx.client.log(run_id, stage, "info", f"agent {event.kind}: {event.text}")
 
-    runner = deps.runner_factory(ctx, f"{stage}-{ctx.attempt}")
+    runner = deps.runner_factory(ctx, log_prefix or f"{stage}-{ctx.attempt}")
     result = runner.run(profile, prompt, ctx.workspace.root, on_event)
     if result.status != "finished":
         summary = f"agent stopped: {result.status}" + (f": {result.error}" if result.error else "")
@@ -176,5 +195,80 @@ def _implement_stage(deps: AgentStageDeps) -> StageHandler:
     return handle
 
 
+def _fence(text: str, info: str = "") -> str:
+    """A fenced block whose fence is longer than any backtick run inside `text`."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{info}\n{text}\n{fence}\n"
+
+
+def review_prompt(ctx: StageContext, diff: str, truncated: bool, criteria_ids: Sequence[str]) -> str:
+    changed = "".join(f"- {c.path} ({c.status})\n" for c in ctx.workspace.changed_paths(ctx.base_sha)) or "(none)\n"
+    note = (
+        f"\nThe diff is truncated at {MAX_REVIEW_DIFF_CHARS} characters; read the changed files for the rest.\n"
+        if truncated
+        else ""
+    )
+    criteria = ", ".join(criteria_ids) or "(none: submit an empty criteria list)"
+    return (
+        f"# Request\n\n{ctx.job.request_text}\n\n"
+        f"# Plan ({PLAN_PATH})\n\n{_fence(_plan_text(ctx), 'json')}\n"
+        f"# Run base\n\n`{ctx.base_sha}`\n\n"
+        f"# Changed files\n\n{changed}\n"
+        f"# Diff\n\n{_fence(diff, 'diff')}{note}\n"
+        f"# Criteria to judge\n\n{criteria}\n"
+    )
+
+
+def _read_review(path: Path) -> ReviewDoc | None:
+    if not path.is_file():
+        return None
+    try:
+        return ReviewDoc.model_validate_json(path.read_text())
+    except ValueError:
+        return None
+
+
+def _review_stage(deps: AgentStageDeps) -> StageHandler:
+    def handle(ctx: StageContext) -> StageReport | StageOutcome:
+        _gate, plan = check_plan(ctx.workspace.root)
+        criteria_ids = [c.id for c in plan.acceptance_criteria] if plan is not None else []
+        diff, truncated = ctx.workspace.diff_text(ctx.base_sha, max_chars=MAX_REVIEW_DIFF_CHARS)
+        prompt = review_prompt(ctx, diff, truncated, criteria_ids)
+        usage: _Usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        for i in range(1, REVIEW_ATTEMPTS + 1):
+            output = ctx.workspace.state_dir / f"review-{ctx.attempt}-{i}.json"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.unlink(missing_ok=True)
+            result, report = _run_agent(
+                ctx,
+                deps,
+                "reviewer",
+                prompt,
+                review_output=output,
+                criteria_ids=criteria_ids,
+                log_prefix=f"{ctx.stage}-{ctx.attempt}-{i}",
+            )
+            for key, value in _usage(result).items():
+                usage[key] += value  # type: ignore[literal-required]
+            if not report.passed:
+                return StageReport(stage=ctx.stage, passed=False, summary=report.summary, **usage)
+            doc = _read_review(output)
+            if doc is None:
+                ctx.client.log(ctx.job.run_id, ctx.stage, "warning", f"review attempt {i}: no review submitted")
+                continue
+            ctx.client.put_artifact(ctx.job.run_id, f"review-{ctx.attempt}.json", doc.model_dump_json().encode())
+            gate = review_verdict(doc)
+            return StageOutcome(StageReport(stage=ctx.stage, passed=gate.passed, summary=gate.summary, **usage), gate)
+        return StageReport(stage=ctx.stage, passed=False, summary="review: no review submitted", **usage)
+
+    return handle
+
+
 def make_agent_handlers(deps: AgentStageDeps) -> dict[Stage, StageHandler]:
-    return {Stage.PLAN: _plan_stage(deps), Stage.TESTS: _tests_stage(deps), Stage.IMPLEMENT: _implement_stage(deps)}
+    return {
+        Stage.PLAN: _plan_stage(deps),
+        Stage.TESTS: _tests_stage(deps),
+        Stage.IMPLEMENT: _implement_stage(deps),
+        Stage.REVIEW: _review_stage(deps),
+    }

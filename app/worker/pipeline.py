@@ -3,11 +3,12 @@
 Setup clones the repository and creates the run branch. After every stage, worker code stages the changes, runs the
 diff gate against the last checkpoint and commits a checkpoint. Stage order is deterministic code, never an LLM.
 
-Gate stages (build, style, coverage, review, sonar) run through a `GateRunner` when one is given. Agent stages (Plan,
-Tests, Implement) run through handlers, which may return a `StageOutcome` carrying their own check (plan schema, red
-gate). A failed check writes `feedback-<N>.md` as a run artifact and retries its target stage (`RETRY_TARGET`: Plan
-and Tests retry themselves, gates go back to Implement); a per-check retry cap or the global budget ends the run in
-ESCALATED, and so does the token budget. Without handlers or a gate runner, stages are dummies (the M2 behaviour).
+A stage's handler runs when there is one; otherwise gate stages (build, style, coverage, review, sonar) run through a
+`GateRunner` when one is given. Agent stages (Plan, Tests, Implement, Review) run through handlers, which may return a
+`StageOutcome` carrying their own check (plan schema, red gate, review verdict). A failed check writes
+`feedback-<N>.md` as a run artifact and retries its target stage (`RETRY_TARGET`: Plan and Tests retry themselves,
+gates and Review go back to Implement); a per-check retry cap or the global budget ends the run in ESCALATED, and so
+does the token budget. Without handlers or a gate runner, stages are dummies (the M2 behaviour).
 """
 
 import logging
@@ -214,7 +215,7 @@ def run_worker(
         gate_result: GateResult | None = None
         try:
             with _heartbeating(client, run_id, heartbeat_interval_s):
-                if gate_runner is not None and stage in GATE_STAGES:
+                if stage not in handlers and gate_runner is not None and stage in GATE_STAGES:
                     gate_result = gate_runner(stage, ctx)
                     report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
                 else:

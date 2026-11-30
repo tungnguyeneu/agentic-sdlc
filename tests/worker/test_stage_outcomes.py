@@ -118,3 +118,35 @@ def test_feedback_cleared_after_pass(factory: Callable[[JobSpec], Workspace]) ->
     assert implement_feedback[1] is not None and implement_feedback[1].startswith("# Feedback 1")
     assert implement_feedback[2] is not None and implement_feedback[2].startswith("# Feedback 2")
     assert len(implement_feedback) == 3
+
+
+def test_handler_wins_over_gate_runner(factory: Callable[[JobSpec], Workspace]) -> None:
+    ran: list[str] = []
+
+    def gate_runner(stage: Stage, ctx: StageContext) -> GateResult:
+        ran.append(f"gate:{stage}")
+        return GateResult(gate=stage.value, passed=True, summary="ok")
+
+    def review(ctx: StageContext) -> StageOutcome:
+        ran.append("handler:review")
+        return StageOutcome(StageReport(stage=Stage.REVIEW, passed=True), GateResult("review", True, "ok"))
+
+    client = RecordingClient()
+    status = run_worker(1, client, workspace_factory=factory, handlers={Stage.REVIEW: review}, gate_runner=gate_runner)
+    assert status is RunStatus.DONE
+    assert "handler:review" in ran and "gate:review" not in ran and "gate:build" in ran
+
+
+def test_review_failure_routes_to_implement(factory: Callable[[JobSpec], Workspace]) -> None:
+    seen: list[str | None] = []
+    client = RecordingClient()
+
+    def implement(ctx: StageContext) -> StageReport:
+        seen.append(ctx.feedback)
+        return StageReport(stage=Stage.IMPLEMENT, passed=True)
+
+    handlers = {Stage.REVIEW: _failing_then_passing(Stage.REVIEW, 1), Stage.IMPLEMENT: implement}
+    assert run_worker(1, client, workspace_factory=factory, handlers=handlers) is RunStatus.DONE
+    started = _started(client)
+    assert started[started.index(Stage.REVIEW) + 1] is Stage.IMPLEMENT
+    assert seen[0] is None and seen[1] is not None and "## review" in seen[1]

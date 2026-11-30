@@ -55,6 +55,17 @@ def _scripts(repo: Path) -> dict[Stage, list[Message]]:
             ),
             finish("implemented"),
         ],
+        Stage.REVIEW: [
+            tool_call("file_editor", 1, command="create", path=str(repo / "src/main/java/Sneaky.java"), file_text="x"),
+            tool_call(
+                "submit_review",
+                2,
+                summary="fine",
+                criteria=[{"id": "AC-1", "status": "met"}, {"id": "AC-2", "status": "met"}],
+                findings=[],
+            ),
+            finish("reviewed"),
+        ],
     }
 
 
@@ -100,10 +111,17 @@ def test_agent_stages_full_run(tmp_path: Path) -> None:
     assert all(reports[s].checkpoint_sha for s in (Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT))
     assert all(reports[s].input_tokens is not None for s in (Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT))
     assert reports[Stage.PLAN].summary == "plan: 2 task(s), 2 acceptance criteria"
-    assert [a[1] for a in client.names("put_artifact")] == ["plan-1.json"]
+    assert [a[1] for a in client.names("put_artifact")] == ["plan-1.json", "review-1.json"]
+    assert reports[Stage.REVIEW].summary == "review: 0 blocking, 0 suggestion(s); 2/2 criteria met"
+    assert not (repo / "src" / "main" / "java" / "Sneaky.java").exists()
     denied = [a[3] for a in client.names("log") if "denied: protected: src/test/java/Evil.java" in a[3]]
     assert denied, "the implementer's write to src/test must be denied by the tool"
-    assert observed == {Stage.PLAN: ["plan-1"], Stage.TESTS: ["tests-1"], Stage.IMPLEMENT: ["implement-1"]}
+    assert observed == {
+        Stage.PLAN: ["plan-1"],
+        Stage.TESTS: ["tests-1"],
+        Stage.IMPLEMENT: ["implement-1"],
+        Stage.REVIEW: ["review-1-1"],
+    }
 
 
 def test_runner_factory_reads_key_file_per_stage(tmp_path: Path) -> None:
@@ -126,4 +144,4 @@ def test_default_worker_without_llm_keeps_dummies(tmp_path: Path) -> None:
     assert isinstance(off, functools.partial) and off.keywords.get("handlers") is None
     on = default_worker_fn(Settings(_env_file=None, llm_model="anthropic/x", work_dir=tmp_path))
     assert isinstance(on, functools.partial)
-    assert set(on.keywords["handlers"]) == {Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT}
+    assert set(on.keywords["handlers"]) == {Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT, Stage.REVIEW}

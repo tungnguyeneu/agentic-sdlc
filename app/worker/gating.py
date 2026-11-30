@@ -1,6 +1,6 @@
 """The real gate runner: build, style and coverage through the stack pack (architecture §5).
 
-Review and Sonar pass as placeholders until M5.
+Review is an agent stage (a handler); without agents it passes here as skipped.
 """
 
 from collections.abc import Callable
@@ -59,6 +59,8 @@ def _gate_context(
 
 def make_gate_runner(pack: StackPack, *, work_dir: Path, java_home: Path | None) -> GateRunner:
     def run(stage: Stage, ctx: StageContext) -> GateResult:
+        if stage is Stage.REVIEW:
+            return GateResult(gate="review", passed=True, summary="review: skipped (agent stages off)")
         if stage not in _GATES:
             return GateResult(gate=stage.value, passed=True, summary=f"{stage}: not checked until M5")
         name, gate_fn = _GATES[stage]
