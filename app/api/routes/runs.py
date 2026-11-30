@@ -2,11 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, SettingsDep
-from app.api.schemas import RunCreate, RunOut, StageOut
+from app.api.schemas import MAX_ID, RunCreate, RunOut, StageOut
 from app.core.runs import NotFound, RunService
 from app.core.states import RunStatus
 from app.db.models import Run
@@ -45,7 +45,7 @@ def create_run(body: RunCreate, session: SessionDep, settings: SettingsDep) -> R
 
 
 @router.get("/{run_id}")
-def get_run(run_id: int, session: SessionDep) -> RunOut:
+def get_run(run_id: Annotated[int, Path(ge=1, le=MAX_ID)], session: SessionDep) -> RunOut:
     try:
         return to_run_out(RunService(session).get_run(run_id))
     except NotFound as exc:

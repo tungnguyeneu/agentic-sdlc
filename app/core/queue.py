@@ -5,6 +5,7 @@ On SQLite (unit tests) FOR UPDATE is ignored; concurrency is tested on Postgres.
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, aliased
@@ -12,28 +13,42 @@ from sqlalchemy.orm import Session, aliased
 from app.core.clock import utcnow
 from app.core.runs import RunService
 from app.core.states import ACTIVE, RunStatus
-from app.db.models import Job, Run
+from app.db.models import Job, Run, WorkItem
 
 SYSTEM = "system"
 
 
-def claim_next_run(session: Session, *, clock: Callable[[], datetime] = utcnow) -> Run | None:
-    """Claim the oldest QUEUED run whose work item has no ACTIVE run (one writer per branch)."""
-    job = aliased(Job)
+class WorkItemBusy(Exception):
+    """The run's work item already has an ACTIVE run (one writer per branch)."""
+
+
+def _busy(work_item_id: object, exclude_run_id: int | None = None) -> Any:
     other_run = aliased(Run)
     other_job = aliased(Job)
-    busy = exists(
+    return exists(
         select(other_run.id)
         .join(other_job, other_run.job_id == other_job.id)
-        .where(other_job.work_item_id == job.work_item_id, other_run.status.in_(list(ACTIVE)))
+        .where(
+            other_job.work_item_id == work_item_id,
+            other_run.status.in_(list(ACTIVE)),
+            other_run.id != (exclude_run_id or 0),
+        )
     )
+
+
+def claim_next_run(session: Session, *, clock: Callable[[], datetime] = utcnow) -> Run | None:
+    """Claim the oldest QUEUED run whose work item has no ACTIVE run (one writer per branch).
+
+    The work item row is locked too, so a concurrent claimer skips a work item that is being claimed.
+    """
     stmt = (
         select(Run.id)
-        .join(job, Run.job_id == job.id)
-        .where(Run.status == RunStatus.QUEUED, ~busy)
+        .join(Job, Run.job_id == Job.id)
+        .join(WorkItem, Job.work_item_id == WorkItem.id)
+        .where(Run.status == RunStatus.QUEUED, ~_busy(WorkItem.id))
         .order_by(Run.created_at, Run.id)
         .limit(1)
-        .with_for_update(skip_locked=True, of=Run)
+        .with_for_update(skip_locked=True, of=[Run, WorkItem])
     )
     run_id = session.scalar(stmt)
     if run_id is None:
@@ -42,7 +57,12 @@ def claim_next_run(session: Session, *, clock: Callable[[], datetime] = utcnow) 
 
 
 def claim_run(session: Session, run_id: int, *, clock: Callable[[], datetime] = utcnow) -> Run:
-    """Claim one specific run. Raises InvalidTransition if it is not QUEUED."""
+    """Claim one specific run. Raises InvalidTransition if it is not QUEUED, WorkItemBusy if its work item is active."""
+    work_item_id = session.scalar(select(Job.work_item_id).join(Run, Run.job_id == Job.id).where(Run.id == run_id))
+    if work_item_id is not None:
+        session.scalar(select(WorkItem.id).where(WorkItem.id == work_item_id).with_for_update())
+        if session.scalar(select(_busy(work_item_id, exclude_run_id=run_id))):
+            raise WorkItemBusy(f"work item {work_item_id} already has an active run")
     return _start(session, run_id, clock)
 
 

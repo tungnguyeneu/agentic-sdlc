@@ -55,3 +55,36 @@ def test_list_runs_filter_and_order(client: TestClient, session_factory: session
     assert client.get("/api/runs", params={"status": "NOPE"}).status_code == 422
     assert client.get("/api/runs", params={"limit": 0}).status_code == 422
     assert client.get("/api/runs", params={"limit": 201}).status_code == 422
+
+
+def test_commit_failure_is_not_reported_as_created(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
+    from sqlalchemy import event
+
+    from app.api.main import create_app
+    from app.core.settings import Settings
+
+    settings = Settings(_env_file=None, database_url=sqlite_url, dispatcher_enabled=False)
+    with TestClient(create_app(settings, session_factory), raise_server_exceptions=False) as c:
+        repo_id = make_repo(c)
+
+        def fail(session: Session) -> None:
+            raise RuntimeError("commit failed")
+
+        event.listen(session_factory, "before_commit", fail)
+        try:
+            r = c.post("/api/runs", json={"repository_id": repo_id, "request_text": "x"})
+        finally:
+            event.remove(session_factory, "before_commit", fail)
+        assert r.status_code == 500
+        assert c.get("/api/runs").json() == []
+
+
+def test_hostile_ids_and_nul_rejected(client: TestClient) -> None:
+    big = 99999999999999999999
+    assert client.get(f"/api/runs/{big}").status_code == 422
+    assert client.get("/api/runs/0").status_code == 422
+    assert client.post("/api/runs", json={"repository_id": big, "request_text": "x"}).status_code == 422
+    repo_id = make_repo(client)
+    assert client.post("/api/runs", json={"repository_id": repo_id, "request_text": "a\u0000b"}).status_code == 422
+    assert client.post("/api/repositories", json={"name": "a\u0000", "url": "u2"}).status_code == 422
+    assert client.post("/api/repositories", json={"name": "a", "url": "u\u0000"}).status_code == 422
