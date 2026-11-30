@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     git_api_token: SecretStr | None = None  # control plane only: PR creation (dev: from .env)
     java_home: Path | None = None  # JDK for gate commands; None: the JDK on PATH
     build_timeout_s: float = 1800
+    llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset
+    llm_base_url: str | None = None  # optional provider base URL or gateway
+    llm_api_key_file: Path | None = None  # the key lives in this file, never in an environment variable
+
+    @field_validator("llm_model", "llm_base_url", "llm_api_key_file", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
 
 @lru_cache

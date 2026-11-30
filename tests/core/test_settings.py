@@ -43,3 +43,15 @@ def test_dispatcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.dispatch_interval_s == 1.0
     assert s.max_parallel_runs == 2
     assert s.heartbeat_timeout_s == 300
+
+
+def test_llm_settings_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LLM_MODEL", "LLM_BASE_URL", "LLM_API_KEY_FILE"):
+        monkeypatch.delenv(f"SDLC_{name}", raising=False)
+    s = Settings(_env_file=None)
+    assert (s.llm_model, s.llm_base_url, s.llm_api_key_file) == (None, None, None)
+
+
+def test_blank_llm_model_means_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SDLC_LLM_MODEL", "")
+    assert Settings(_env_file=None).llm_model is None

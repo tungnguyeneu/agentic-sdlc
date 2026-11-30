@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
-WORKER_SIDE = (APP / "worker", APP / "workspace", APP / "gates", APP / "stacks")
+WORKER_SIDE = (APP / "worker", APP / "workspace", APP / "gates", APP / "stacks", APP / "agents")
 FORBIDDEN = ("sqlalchemy", "app.db", "app.core.runs", "app.core.queue", "app.launcher", "app.api", "app.scm")
 
 

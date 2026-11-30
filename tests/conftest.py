@@ -61,13 +61,17 @@ JAVA_TESTS_CACHE = REPO_ROOT / ".cache" / "java-tests"
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Java end-to-end tests are slow and need the network: they run only with SDLC_JAVA_TESTS=1."""
-    if os.environ.get("SDLC_JAVA_TESTS") == "1":
-        return
-    skip = pytest.mark.skip(reason="set SDLC_JAVA_TESTS=1 to run the Java end-to-end tests")
-    for item in items:
-        if "java" in item.keywords:
-            item.add_marker(skip)
+    """Slow or costly tests are opt-in: Java with SDLC_JAVA_TESTS=1, real LLM with SDLC_LLM_TESTS=1."""
+    for marker, variable, what in (
+        ("java", "SDLC_JAVA_TESTS", "the Java end-to-end tests"),
+        ("llm", "SDLC_LLM_TESTS", "the real-LLM tests"),
+    ):
+        if os.environ.get(variable) == "1":
+            continue
+        skip = pytest.mark.skip(reason=f"set {variable}=1 to run {what}")
+        for item in items:
+            if marker in item.keywords:
+                item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
