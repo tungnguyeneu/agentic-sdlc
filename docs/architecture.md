@@ -50,7 +50,7 @@ to their own (§3.1).
 | 4 | Build + tests | Code (`./gradlew` / `./mvnw`) | — | All tests green (JUnit XML) |
 | 5 | Style | Code (Checkstyle, check-only) | — | Zero violations |
 | 6 | Coverage | Code (JaCoCo, diff coverage) | — | Changed lines covered ≥ configured threshold (default 90%) |
-| 7 | Review | Reviewer agent, fresh context, read-only | — | No blocking findings (structured JSON) |
+| 7 | Review | Reviewer agent, fresh context, read-only | — | No blocking findings and no acceptance criterion not met (`submit_review` JSON) |
 | 8 | Sonar | Code (scan on the configured SonarQube, §5.1) | — | Zero open issues on changed lines |
 | 9 | Commit + PR | Code (worker pushes, control plane creates PR); PR text by agent | — | **Human approval** before push and PR creation |
 
@@ -69,8 +69,16 @@ Rules:
   `MultipleFailuresError`, `UnsupportedOperationException`), or when a test that passed in the baseline now fails,
   was removed or is skipped. A baseline run that does not complete (timeout, broken build) fails the stage and is
   never cached.
-- Optional failure triage: a small LLM call classifies a red gate as `impl_bug | test_bug | spec_ambiguity | env_issue`
-  (validated JSON). Code routes: impl_bug → implement, test_bug → test writer, others → human.
+- Optional failure triage (`optional_gates.triage`): when the **build gate** (stage 4) fails, a small LLM call
+  classifies the failure as `impl_bug | test_bug | spec_ambiguity | env_issue` (validated JSON). Code routes:
+  `impl_bug` → Implement (the reason goes into the feedback); the others → `ESCALATED` (human routes come with M6).
+  Invalid output or an error means the usual routing. A failed red gate is not triaged: it retries Tests.
+- **Review (stage 7).** A fresh, read-only reviewer (no write paths, no `run_command`) gets the request, the plan, the
+  changed paths and the diff against the run base (capped at 100,000 characters) in its prompt, and answers through
+  the `submit_review` tool: a verdict (`met | not_met`, evidence) for exactly the plan's acceptance-criteria ids and a
+  list of findings (`blocking | suggestion`). Code fails the stage on any blocking finding or criterion not met and
+  routes back to Implement; suggestions are information only. A reviewer that finishes without submitting gets one
+  fresh retry, then the stage fails.
 - **Stubs (stage 2).** The test writer may add classes and methods in `src/main/**` so that tests compile, with bodies
   that throw `UnsupportedOperationException`. This is enforced by the red gate, not by a code check: if a stub holds
   real logic, some new tests pass and the gate fails. An AST check of stub bodies (e.g. tree-sitter-java) is a later
@@ -148,7 +156,10 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
     output-writing and exec arguments denied, the scrubbed build environment and the build timeout.
   - Nothing is loaded implicitly: user, public and project skills and memory are off, so the target repository's own
     agent files (`AGENTS.md`, `.openhands/`) are ignored and nothing is fetched from the network.
-  - The agent is built per profile: only the tools the stage needs (e.g. the reviewer gets read-only tools, no shell).
+  - The agent is built per profile: only the tools the stage needs. The reviewer's profile is `read_only` (its
+    allowlist is empty whatever the stage, no `run_command`) and its only output is the `submit_review` tool, whose
+    action is the review schema; the executor checks the criteria ids and writes the review to the state directory,
+    outside the repository.
   - LLM configured from settings (model, provider base URL or gateway, key file).
   - Event callbacks stream actions and observations to the control plane (live logs, audit, token accounting).
   - Conversations are not persisted (`persistence_dir=None`): the SDK's event store is not redacted, and each
@@ -193,23 +204,36 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   the target repo, so CI and the platform share them. The scan command comes from the stack pack; the Java pack uses
   the repo's own Gradle/Maven Sonar plugin when present (as CI does) and runs after the build, so `.class` files exist.
 - **Server:** `sonar.edition` selects the server type. Logic is the same for both; only scan parameters differ.
-  - `community` (default, dev Compose): one project per target repo; runs overwrite each other's analysis. No token.
-  - `enterprise` (later): branch analysis with `sonar.branch.name=<run branch>`, so runs never overwrite `main`.
-    Needs an analysis token, delivered as a file like the other worker secrets (§12.2).
+  - `community` (default, dev Compose): one project per target repo (`sonar.project_key`, default: the repository
+    name); runs overwrite each other's analysis.
+  - `enterprise` (stubbed in M5): branch analysis with `sonar.branch.name=<run branch>` and `branch=` on the API
+    reads, so runs never overwrite `main`.
+  - Both use a token (`SDLC_SONAR_TOKEN_FILE`), read at gate time: the local server keeps Force user authentication
+    on. It reaches the API as a Bearer header and Gradle as a file path that our init script reads; it is never in
+    argv, an environment variable or a log.
+- **Java scan (Gradle).** `./gradlew -I <our init script> … test jacocoTestReport sonar`. The init script applies the
+  pinned SonarQube plugin only when the repo has none (as CI would use the repo's own) and sets the token from the
+  file. Server URL, project key and the JaCoCo report path go as `-Dsonar.*` system properties, which win over the
+  repo's build, so a repo cannot redirect the scan (or the token) to another server. Maven scans are not supported yet
+  (§16). The scanner's working directories in the repo root (`.sonar`, `.scannerwork`) are deleted after the scan.
 - **Gate rule (plain code):** after the scan, worker code waits for the server's background task (task id from
-  `report-task.txt`), reads open issues for the analysed branch through `api/issues/search`, and keeps those located on
-  the run's changed lines (the same changed-line set as the coverage gate). File-level issues count when the file was
-  added by the run. All types and severities count. Any kept issue fails the gate, and the issues go to
-  `feedback-N.md`. The server's quality gate status is recorded as information only.
+  `report-task.txt`; only `ceTaskId` is read and validated, never a URL from the file), reads open issues for the
+  analysed branch through `api/issues/search` (up to 10,000), and keeps those located on the run's changed lines (the
+  same changed-line set as the coverage gate). File-level issues count when the file was added by the run. All types
+  and severities count; resolved issues (accepted, false positive) do not. Any kept issue fails the gate, and the
+  issues go to `feedback-N.md`. The server's quality gate status is recorded as information only. A scan that fails
+  is a gate failure; a server that cannot answer (unreachable, 401, task failed or timed out) is a stage error.
 - **Security hotspots** on changed lines do not fail the gate (reviewing a hotspot is a human decision); they are
-  listed at the pre-PR approval.
-- Sonar runs one scan at a time per target repo (a per-repo lock), so results are read before another run overwrites
-  them.
+  stored as `sonar-hotspots-N.md` for the pre-PR approval. Analysis tokens cannot read hotspots (HTTP 403): the gate
+  then logs a warning; a user token of a bot user can.
+- Sonar runs one scan at a time per target repo (a `flock` on a file in the repo's cache directory, held from the scan
+  until the issues are read), so results are read before another run overwrites them.
 - **Coverage parity:** Sonar does not measure coverage; it imports the report the coverage gate already reads
   (Java: JaCoCo XML through `sonar.coverage.jacoco.xmlReportPaths`, path from the stack pack). The coverage gate
   stays (it runs earlier, offline, and gives line-level feedback) and its threshold must be at or above the quality
-  gate's coverage-on-new-code condition. Sonar counts line and condition (branch) coverage; the coverage gate may add
-  branch coverage so its verdict matches Sonar's.
+  gate's coverage-on-new-code condition; the Sonar gate logs a warning when it is not. Sonar counts line and condition
+  (branch) coverage; with `coverage.branches: true` the coverage gate uses Sonar's formula, (covered lines + covered
+  branches) / (lines + branches) over the changed lines.
 - **Quality profile:** the local server uses the team's profile when one can be exported (Quality Profiles → Back up,
   then Restore locally); otherwise the built-in *Sonar way*. Without the team's profile, parity is approximate.
 
@@ -286,8 +310,7 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 | `POST /internal/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
 
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
-- Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1); the local Community server
-  needs no token.
+- Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1), with a token read from a file.
 - `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
 
 ## 10. Run state machine
@@ -331,7 +354,7 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
   human approvals and the review stage, not by isolation.
 
 ### 12.2 Git and secrets (V1)
-- Secrets (LLM key, Git write token, run token) are mounted as files, not environment variables, so they do not
+- Secrets (LLM key, Sonar token, Git write token, run token) are mounted as files, not environment variables, so they do not
   appear in process listings, crash dumps or logs. In V1 this does not hide them from the agent.
 - Never log secrets, never write them into git config, never put them in prompts.
 - **Push:** worker code pushes the squashed run branch with a repo-scoped token supplied through `GIT_ASKPASS` at push
@@ -385,12 +408,13 @@ stack: java                 # java (V1) | python | angular
 build_tool: gradle          # java pack: gradle | maven
 java_version: 21            # java pack
 formatter: none             # none | spotless (java pack)
-coverage: { mode: diff, threshold: 0.90 }
+coverage: { mode: diff, threshold: 0.90, branches: false }   # branches: count conditions as Sonar does
 autonomy: supervised        # supervised | standard | autonomous
 retry_caps: { plan: 3, tests: 3, build: 3, style: 3, coverage: 3, review: 3, sonar: 3, global: 6 }
 budgets: { max_tokens: 2000000, max_minutes: 120 }   # max_tokens enforced (ESCALATED); max_minutes later
-sonar: { project_key: my-service }   # server URL and edition are platform settings (SDLC_SONAR_URL, SDLC_SONAR_EDITION)
-optional_gates: { approve_tests: false, mutation_testing: false }
+sonar: { project_key: my-service }   # default: the repository name; server URL, edition and token file are platform
+                                     # settings (SDLC_SONAR_URL, SDLC_SONAR_EDITION, SDLC_SONAR_TOKEN_FILE)
+optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
 ```
 
 ## 14. Kubernetes readiness (design rules now, implementation later)
@@ -420,8 +444,8 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 ## 16. Open questions
 - Sonar parity: can the team's quality profile be exported? Which SonarQube version does CI use (pin the local
   analyzer close to it)?
-- Sonar on Enterprise: how the analysis token reaches the scanner without an environment variable or command-line
-  argument.
+- Sonar for Maven repositories: how the token reaches the Maven scanner without an environment variable, a
+  command-line argument or a second copy of the secret (Gradle is solved by an init script that reads the file).
 - Later: automated "dependency declarations only" check for Gradle (Groovy / Kotlin DSL), Maven, Python, npm.
 - After the PoC: how replacing terminal/file tools fits the OpenHands SDK (custom tools vs. custom workspace).
 - LLM provider and model for the PoC.
@@ -444,7 +468,6 @@ optional_gates: { approve_tests: false, mutation_testing: false }
   heartbeat and a control plane restart both mark active runs `INTERRUPTED`; a restart of a run is a new run of the
   same job; the worker ends a run with an explicit `finish` call.
 - 2026-11-30: V1 worker holds the LLM key (simpler); a gateway-held key is a later option.
-- 2026-11-30: Sonar scan is local-only and needs no token.
 - 2026-11-30: The worker pushes with a repo-scoped, expiring Git write token; the control plane only creates PRs.
 - 2026-11-30: The implementer may change dependency declarations; resolution only through the configured package registry;
   V1 relies on human review of build-file diffs at the pre-PR approval (no automated check).
@@ -494,3 +517,15 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - 2026-11-30 (M3 review): the worker heartbeats from a background thread every 30 s while a stage runs, so a long
   gate command is not mistaken for a dead worker. `ESCALATED` runs (worker ended, waiting for a human) are left alone
   by the startup and stale-heartbeat sweeps and keep their escalation reason.
+- 2026-11-30 (M5): Review is an agent stage handler (handlers win over the gate runner). The reviewer is read-only
+  and answers only through a `submit_review` tool whose action is the review schema; the executor requires exactly
+  the plan's acceptance-criteria ids. Code fails Review on any blocking finding or criterion not met; suggestions are
+  information. One fresh retry when no review is submitted, then the stage fails.
+- 2026-11-30 (M5): the Sonar server needs a token on Community too (Force user authentication stays on), read from
+  `SDLC_SONAR_TOKEN_FILE` at gate time; supersedes "Sonar scan needs no token". Gradle gets it through our init script
+  (file path, not value); server URL, project key and report path are `-D` properties so a repo cannot redirect the
+  scan. Maven scans are deferred. Only `ceTaskId` is read from `report-task.txt`. Server failures are stage errors;
+  scan failures and issues on changed lines are gate failures. Hotspots are an artifact, never a failure.
+- 2026-11-30 (M5): optional branch coverage (`coverage.branches`) with Sonar's formula; a coverage threshold below
+  Sonar's `new_coverage` condition is a warning. Failure triage is opt-in and applies to build-gate failures only:
+  `impl_bug` loops, anything else escalates.

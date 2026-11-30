@@ -108,13 +108,27 @@ docker compose -f dev/compose.yaml ps
 7. As admin (or a second user), create an API token for the control plane to open PRs (`SDLC_GIT_API_TOKEN`).
 
 ### 4.3 SonarQube
-1. Open `http://localhost:9000`, log in as `admin` / `admin`, set a new password.
-2. Administration → Configuration → General Settings → Security: turn off **Force user authentication**, so local
-   scans need no token. Acceptable only because SonarQube listens on `127.0.0.1`.
-3. Community Build analyses one branch per project. The platform uses one project per target repo and reads each
-   run's issues right after its scan (architecture §5.1).
-4. Quality profile, for parity with CI: if you can export the team's Java profile (Quality Profiles → Back up), restore
-   it here and set it as default for Java. Otherwise keep the built-in *Sonar way*.
+1. Open `http://127.0.0.1:9000` and change the `admin` / `admin` password. Keep the new one in a file readable only by
+   you (e.g. `~/.config/agentic-sdlc/sonar-admin.password`, `chmod 600`), not in `.env`.
+2. Keep **Force user authentication** on. The platform authenticates with a token:
+   - simplest: My Account → Security → generate a **Global Analysis Token**. It can scan and read issues, but not
+     security hotspots (the gate then logs a warning and lists none for the approval);
+   - for hotspots too: create a user `sdlc-bot` with the global permissions *Execute Analysis* and *Create Projects*
+     and generate a **User Token** for it.
+
+   Save the token in a file outside the repository (e.g. `~/.config/agentic-sdlc/sonar-analysis.token`,
+   `chmod 600`).
+3. In `.env`: `SDLC_SONAR_URL=http://127.0.0.1:9000` and `SDLC_SONAR_TOKEN_FILE=<the token file>`. The Sonar stage is
+   skipped while `SDLC_SONAR_URL` is empty.
+4. Community Build analyses one branch per project. The platform uses one project per target repo
+   (`sonar.project_key` in the repo config, default: the repository name) and reads each run's issues right after its
+   scan, one scan at a time per repository (architecture §5.1).
+5. Quality profile, for parity with CI: if you can export the team's Java profile (Quality Profiles → Back up), restore
+   it here and set it as default for Java. Otherwise the server's built-in default applies (26.x: *Sonar way core*,
+   about 260 Java rules).
+6. Gradle repositories without their own `org.sonarqube` plugin get it from our init script (plugin
+   `7.6.0.18749`, from the Gradle Plugin Portal). Maven repositories cannot be scanned yet.
+7. Real-server test (a few minutes): `SDLC_JAVA_TESTS=1 SDLC_SONAR_TESTS=1 uv run pytest -m sonar`.
 
 ### 4.4 LLM
 - Get an API key from your provider and set a **spending limit** on it. V1 has no sandbox: the agent can read this key.
@@ -126,9 +140,11 @@ docker compose -f dev/compose.yaml ps
   `openrouter/deepseek/deepseek-v4.1-flash`; no base URL needed. LiteLLM has no price for the newest models, so set
   `SDLC_LLM_INPUT_COST_PER_MTOK` / `SDLC_LLM_OUTPUT_COST_PER_MTOK` (USD per million tokens, from the model page)
   or the recorded cost stays 0 (tokens are always counted). Network: `openrouter.ai`.
-- Agent stages (Plan, Tests, Implement) run only when `SDLC_LLM_MODEL` is set; without it they stay dummies.
+- Agent stages (Plan, Tests, Implement, Review) run only when `SDLC_LLM_MODEL` is set; without it Plan, Tests and
+  Implement stay dummies and Review is skipped. Failure triage is opt-in per repository (`optional_gates.triage`).
 - The agent's glob and grep tools need ripgrep (`rg`) on the PATH (`sudo apt install ripgrep`).
-- Real-LLM test (costs money, a few minutes): `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 uv run pytest -m llm -s`.
+- Real-LLM test (costs money, a few minutes; needs the Sonar settings too):
+  `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 SDLC_SONAR_TESTS=1 uv run pytest -m llm -s`.
 
 ### 4.5 `.env`
 Copy `.env.example` to `.env` (git-ignored) and fill it in. Planned variables:
@@ -137,8 +153,9 @@ SDLC_DATABASE_URL=postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc
 SDLC_GIT_BASE_URL=http://localhost:3000
 SDLC_GIT_TOKEN=...            # sdlc-bot, push to agent/* branches
 SDLC_GIT_API_TOKEN=...        # control plane, PR creation
-SDLC_SONAR_URL=http://localhost:9000
+SDLC_SONAR_URL=http://127.0.0.1:9000
 SDLC_SONAR_EDITION=community   # community | enterprise
+SDLC_SONAR_TOKEN_FILE=...     # path to the token file, never the token
 SDLC_LLM_MODEL=...
 SDLC_LLM_BASE_URL=...
 SDLC_LLM_API_KEY_FILE=...     # path to the key file, never the key

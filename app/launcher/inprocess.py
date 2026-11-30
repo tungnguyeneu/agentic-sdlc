@@ -23,6 +23,7 @@ from app.worker.gating import (
     make_gate_runner,
     make_red_gate,
     make_runner_factory,
+    make_triage,
     resolve_build_tool,
 )
 from app.worker.pipeline import run_worker
@@ -35,14 +36,17 @@ logger = logging.getLogger(__name__)
 def default_worker_fn(settings: Settings) -> WorkerFn:
     """The real worker: git workspaces under settings.work_dir, the Java pack and its gates (V1 ships only Java).
 
-    Plan, Tests and Implement run agents when SDLC_LLM_MODEL is set; otherwise they stay dummies.
+    Plan, Tests, Implement and Review run agents when SDLC_LLM_MODEL is set (with optional failure triage);
+    otherwise Plan, Tests and Implement stay dummies and Review is skipped. Sonar runs when SDLC_SONAR_URL is set.
     """
     factory = local_workspace_factory(
         settings.work_dir, author_name=settings.git_author_name, author_email=settings.git_author_email
     )
     pack = get_pack("java", timeout_s=settings.build_timeout_s)
     work_dir, java_home = settings.work_dir, settings.java_home
-    gate_runner = make_gate_runner(pack, work_dir=work_dir, java_home=java_home)
+    gate_runner = make_gate_runner(pack, work_dir=work_dir, java_home=java_home, settings=settings)
+    if settings.sonar_url is None:
+        logger.info("sonar stage off: SDLC_SONAR_URL not set")
     handlers = None
     if settings.llm_model is None:
         logger.info("agent stages off: SDLC_LLM_MODEL not set")
@@ -56,7 +60,12 @@ def default_worker_fn(settings: Settings) -> WorkerFn:
         )
         handlers = make_agent_handlers(deps)
     return functools.partial(
-        run_worker, workspace_factory=factory, pack=pack, gate_runner=gate_runner, handlers=handlers
+        run_worker,
+        workspace_factory=factory,
+        pack=pack,
+        gate_runner=gate_runner,
+        handlers=handlers,
+        triage=make_triage(settings),
     )
 
 
