@@ -221,7 +221,7 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)
-- `work_item` (repository_id, branch, pr_id, status)
+- `work_item` (repository_id, base_branch, branch, pr_id, status) — `base_branch`: the branch the run starts from
 - `job` (work_item_id, kind, request_text, entry_stage, status, budgets)
 - `run` (job_id, status, current_stage, worker_token_hash, heartbeat_at) — one execution of a job
 - `stage_result` (run_id, stage, attempt, status, checkpoint_sha, summary, started_at, ended_at)
@@ -245,6 +245,7 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 | `POST /internal/runs/{id}/approvals` | Create approval request or question |
 | `GET /internal/runs/{id}/inbox?wait=30` | Long-poll: decisions, messages, pause/cancel |
 | `POST /internal/runs/{id}/heartbeat` | Liveness |
+| `POST /internal/runs/{id}/finish` | Run outcome (`DONE` or `FAILED`, with error) |
 | `POST /internal/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
 
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
@@ -270,7 +271,7 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
   A cache shared across repositories would let one run poison another's builds.
 - `/state` (outside the repository) holds conversation persistence and run-local state; it is never committed.
 - **V1: pause and wait.** The worker container stays alive during human waits (long-poll on the inbox),
-  max wait 24–48 h then `PARKED`. Lost heartbeat → `FAILED`, user restarts the run.
+  max wait 24–48 h then `PARKED`. Lost heartbeat → `INTERRUPTED` (§10), user restarts the run.
 - **V2 (Kubernetes): checkpoint and resume.** `wait_for_human` raises `Suspend`, worker exits; on decision a new Job
   starts, reattaches to the run PVC or re-clones the run branch, verifies `HEAD == checkpoint_sha`, continues.
   Agent sessions restart fresh with the summary and `feedback.md`.
@@ -399,6 +400,9 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - Deep Agents is the planned second engine for a bake-off; the primary may change based on its results.
 - Angular UI instead of React.
 - Own state machine on Postgres (LangGraph optional, not required).
+- 2026-11-30 (M1): transition table in `app/core/states.py` (`RUNNING → DONE` allowed for runs without a PR); a lost
+  heartbeat and a control plane restart both mark active runs `INTERRUPTED`; a restart of a run is a new run of the
+  same job; the worker ends a run with an explicit `finish` call.
 - 2026-11-30: V1 worker holds the LLM key (simpler); a gateway-held key is a later option.
 - 2026-11-30: Sonar scan is local-only and needs no token.
 - 2026-11-30: The worker pushes with a repo-scoped, expiring Git write token; the control plane only creates PRs.

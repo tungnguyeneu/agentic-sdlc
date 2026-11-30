@@ -28,7 +28,7 @@ Read before any work:
   non-sensitive repositories. The runner/sandbox design (§12.4) comes after the PoC; do not build it in V1.
 
 ## Commands
-Keep this list in sync with what exists. Not yet built: worker entry point (M1), worker image (M8).
+Keep this list in sync with what exists. Not yet built: worker image (M8).
 - `docker compose -f dev/compose.yaml up -d` — local Postgres, Gitea, SonarQube
 - `uv sync` — install dependencies (Python 3.12, from `.python-version`)
 - `uv run pytest` — tests (SQLite; the Postgres test is skipped)
@@ -37,7 +37,10 @@ Keep this list in sync with what exists. Not yet built: worker entry point (M1),
 - `uv run pre-commit run --all-files` — all hooks (install once with `uv run pre-commit install`)
 - `uv run alembic upgrade head` — migrations
 - `uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload` — control plane (never `0.0.0.0`)
-- `uv run python -m app.worker.main --run-id <id>` — worker (in-process/dev)
+- `uv run python -m app.worker.main --run-id <id>` — run one queued run in-process (dev)
+- Smoke test (control plane running): `curl -X POST localhost:8100/api/repositories -H 'content-type: application/json'
+  -d '{"name":"s","url":"file:///tmp/s.git"}'`, then `POST /api/runs` with `{"repository_id": 1, "request_text": "x"}`
+  and `GET /api/runs/1` until `DONE`
 - `docker build --target worker-java -t agentic-sdlc-worker-java .` — Java worker image
 
 ## Non-negotiable rules
