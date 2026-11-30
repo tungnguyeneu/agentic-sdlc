@@ -94,6 +94,9 @@ class FakeWorkspace:
     def added_text(self, base: str) -> str:
         return ""
 
+    def changed_lines(self, base: str) -> dict[str, set[int]]:
+        return {}
+
     def untracked_or_ignored(self) -> list[str]:
         return []
 

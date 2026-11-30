@@ -143,3 +143,26 @@ def test_reset_removes_nested_repository(tmp_path: Path) -> None:
     run_git(["init", "-q"], nested)
     ws.reset_to(base)
     assert not nested.exists()
+
+
+def test_changed_lines(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "README.md").write_text("# sample\nmore\n")
+    app = ws.root / "src/main/java/com/example/App.java"
+    app.write_text(app.read_text() + "// one\n// two\n")
+    (ws.root / "Jenkinsfile").unlink()
+    (ws.root / "odd name\t.txt").write_text("x\n")
+    ws.stage_all()
+    assert ws.changed_lines(base) == {
+        "README.md": {2},
+        "src/main/java/com/example/App.java": {4, 5},
+        "odd name\t.txt": {1},
+    }
+
+
+def test_changed_lines_include_committed(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    (ws.root / "README.md").write_text("# changed\n")
+    ws.stage_all()
+    ws.commit_checkpoint("cp")
+    assert ws.changed_lines(base) == {"README.md": {1}}

@@ -1,5 +1,6 @@
 """GitWorkspace: one repository per run, driven by worker code through app.workspace.gitcmd."""
 
+import re
 from pathlib import Path
 
 from app.core.validation import validate_branch_name, validate_repo_url
@@ -10,6 +11,30 @@ from app.workspace.gitcmd import git
 
 def _decode(raw: bytes) -> str:
     return raw.decode("utf-8", "surrogateescape")
+
+
+_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_C_ESCAPES = {b"a": 7, b"b": 8, b"t": 9, b"n": 10, b"v": 11, b"f": 12, b"r": 13, b'"': 34, b"\\": 92}
+
+
+def _unquote(raw: bytes) -> bytes:
+    """Undo git's C-style path quoting (`"b/odd\\tname"`); unquoted paths are returned as they are."""
+    if not (raw.startswith(b'"') and raw.endswith(b'"')):
+        return raw
+    body, out, i = raw[1:-1], bytearray(), 0
+    while i < len(body):
+        if body[i : i + 1] == b"\\" and i + 1 < len(body):
+            nxt = body[i + 1 : i + 2]
+            if nxt.isdigit():
+                out.append(int(body[i + 1 : i + 4], 8))
+                i += 4
+                continue
+            out.append(_C_ESCAPES.get(nxt, nxt[0]))
+            i += 2
+            continue
+        out.append(body[i])
+        i += 1
+    return bytes(out)
 
 
 class GitWorkspace:
@@ -122,6 +147,36 @@ class GitWorkspace:
             elif in_hunk and line.startswith("+"):
                 added.append(line[1:])
         return "\n".join(added)
+
+    def changed_lines(self, base: str) -> dict[str, set[int]]:
+        """New-side line numbers added or modified since `base` (committed and staged). Deletions add nothing."""
+        out = self._git(
+            "diff",
+            "--cached",
+            "-U0",
+            "--text",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-color",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+        )
+        result: dict[str, set[int]] = {}
+        current: set[int] | None = None
+        for line in out.split(b"\n"):
+            if line.startswith(b"diff --git "):
+                current = None
+            elif line.startswith(b"+++ "):
+                # git ends the name with a TAB when it contains a space; a literal TAB in a name is always quoted.
+                target = _unquote(line[4:].removesuffix(b"\t"))
+                current = None if target == b"/dev/null" else result.setdefault(_decode(target[2:]), set())
+            elif current is not None and (match := _HUNK.match(line)):
+                start, count = int(match[1]), int(match[2] or b"1")
+                current.update(range(start, start + count))
+        return {path: lines for path, lines in result.items() if lines}
 
     def untracked_or_ignored(self) -> list[str]:
         """Files on disk that `add -A` did not stage: untracked, ignored or excluded."""
