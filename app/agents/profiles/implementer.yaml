@@ -1,0 +1,5 @@
+role: implementer
+version: 1
+prompt: implementer.md
+tools: [file_editor, glob, grep, run_command]
+max_iterations: 150

@@ -1,0 +1,5 @@
+role: test_writer
+version: 1
+prompt: test_writer.md
+tools: [file_editor, glob, grep, run_command]
+max_iterations: 120

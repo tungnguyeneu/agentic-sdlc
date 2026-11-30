@@ -1,0 +1,5 @@
+role: planner
+version: 1
+prompt: planner.md
+tools: [file_editor, glob, grep]
+max_iterations: 60
