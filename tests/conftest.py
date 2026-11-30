@@ -1,7 +1,13 @@
 """Shared fixtures: migrated SQLite database and an isolated Postgres schema."""
 
 import os
-import uuid
+
+# Before anything imports LiteLLM (some test modules import the SDK directly): never load the developer's .env.
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+os.environ.setdefault("OPENHANDS_SUPPRESS_BANNER", "1")
+
+import uuid  # noqa: E402
 from collections.abc import Iterator
 from pathlib import Path
 

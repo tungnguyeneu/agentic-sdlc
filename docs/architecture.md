@@ -66,15 +66,18 @@ Rules:
   every test's outcome (cached per checkpoint SHA in the state directory). Afterwards it runs again. New tests are the
   ids the baseline did not have. It fails when there is no new test, when a new test passes or is skipped, when a
   new test fails with an exception outside the pack's list (Java: `AssertionError`, `AssertionFailedError`,
-  `MultipleFailuresError`, `UnsupportedOperationException`), or when a test that passed in the baseline now fails.
+  `MultipleFailuresError`, `UnsupportedOperationException`), or when a test that passed in the baseline now fails,
+  was removed or is skipped. A baseline run that does not complete (timeout, broken build) fails the stage and is
+  never cached.
 - Optional failure triage: a small LLM call classifies a red gate as `impl_bug | test_bug | spec_ambiguity | env_issue`
   (validated JSON). Code routes: impl_bug → implement, test_bug → test writer, others → human.
 - **Stubs (stage 2).** The test writer may add classes and methods in `src/main/**` so that tests compile, with bodies
   that throw `UnsupportedOperationException`. This is enforced by the red gate, not by a code check: if a stub holds
   real logic, some new tests pass and the gate fails. An AST check of stub bodies (e.g. tree-sitter-java) is a later
   option if needed.
-- **Formatter.** If the repository configures a formatter (e.g. Spotless), it runs as the last step of Implement
-  (code, not agent), so gates see formatted code. Stage 5 never changes code.
+- **Formatter.** If the repository configures a formatter (e.g. Spotless), it runs as the last step of Tests and of
+  Implement (code, not agent), so gates see formatted code and Implement's run never reformats protected test
+  sources. Stage 5 never changes code.
 - **Dependencies.** The implementer may add, remove or change dependency declarations. New dependencies resolve only
   through the configured package registry or mirror (egress allowlist). V1 has no automated check that build-file changes are dependency
   declarations only: build-file diffs are highlighted in the mandatory pre-PR approval and reviewed by a human.
@@ -148,7 +151,8 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
   - The agent is built per profile: only the tools the stage needs (e.g. the reviewer gets read-only tools, no shell).
   - LLM configured from settings (model, provider base URL or gateway, key file).
   - Event callbacks stream actions and observations to the control plane (live logs, audit, token accounting).
-  - `persistence_dir` under `/state/conversations/<stage>-<attempt>` (outside the repository).
+  - Conversations are not persisted (`persistence_dir=None`): the SDK's event store is not redacted, and each
+    attempt starts fresh anyway.
   - `pause()` is used for mailbox `pause` / `cancel`; messages of type `info` are sent into the live conversation
     between agent steps.
   - Never call `conversation.execute_tool()` directly: it bypasses the security analyzer and confirmation policy.
@@ -483,6 +487,10 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - 2026-11-30 (M4): tokens and cost are stored per stage result; the run escalates when its tokens exceed
   `budgets.max_tokens`. Agent stages run only when `SDLC_LLM_MODEL` is set; the key is read from
   `SDLC_LLM_API_KEY_FILE` at each stage start and redacted from agent events.
+- 2026-11-30 (M4 review): glob and grep paths are anchored at the repository root and absolute, home or `..`
+  patterns are denied (the SDK resolves relative paths against the process cwd); ripgrep is required. Conversations
+  are not persisted (unredacted event store). `app/agents` sets `LITELLM_MODE=PRODUCTION` before the SDK loads, so
+  LiteLLM never copies `.env` into the environment, and `LITELLM_LOCAL_MODEL_COST_MAP` (no price-list fetch).
 - 2026-11-30 (M3 review): the worker heartbeats from a background thread every 30 s while a stage runs, so a long
   gate command is not mistaken for a dead worker. `ESCALATED` runs (worker ended, waiting for a human) are left alone
   by the startup and stale-heartbeat sweeps and keep their escalation reason.

@@ -1,5 +1,6 @@
 import json
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 from app.gates.gates import GateContext
@@ -149,3 +150,38 @@ def test_run_red_gate_end_to_end(tmp_path: Path) -> None:
     )
     result = run_red_gate(_gate_ctx(tmp_path, report, exit_code=1), {"A.ok": "passed"}, ALLOWED)
     assert (result.passed, result.summary) == (True, "red: 1 new test(s) failing as expected")
+
+
+def test_failed_baseline_is_not_cached(tmp_path: Path) -> None:
+    """A baseline that timed out or broke must not be cached as "no tests": every existing test would become new."""
+    import pytest
+
+    from app.gates.red import BaselineError
+
+    slow = _gate_ctx(tmp_path / "slow", None)
+    (slow.workspace.root / "gradlew").write_text("#!/bin/sh\nsleep 5\n")
+    slow = replace(slow, spec=replace(slow.spec, timeout_s=0.5))
+    with pytest.raises(BaselineError, match="timed out"):
+        red_baseline(slow, "abc")
+    assert not (slow.state_dir / "red-baseline-abc.json").exists()
+
+    broken = _gate_ctx(tmp_path / "broken", None, exit_code=1)
+    with pytest.raises(BaselineError, match="no test reports found"):
+        red_baseline(broken, "abc")
+    assert not (broken.state_dir / "red-baseline-abc.json").exists()
+
+
+def test_baseline_without_tests_is_empty(tmp_path: Path) -> None:
+    ctx = _gate_ctx(tmp_path, None, exit_code=0)
+    assert red_baseline(ctx, "abc") == {}
+    assert (ctx.state_dir / "red-baseline-abc.json").read_text() == "{}"
+
+
+def test_red_verdict_existing_test_removed_or_skipped() -> None:
+    """The test writer may edit src/test: deleting or disabling a passing test silently shrinks the safety net."""
+    base = {"com.example.OldTest.works": "passed", "com.example.OldTest.also": "passed"}
+    outcomes = {"com.example.OldTest.also": "skipped", "com.example.NewTest.a": "failed"}
+    result = red_verdict(base, _summary(_fail("a", UOE)), outcomes, ALLOWED)
+    assert (result.passed, result.summary) == (False, "red: 2 existing test(s) removed or skipped")
+    assert "- com.example.OldTest.works (removed)" in result.feedback_md
+    assert "- com.example.OldTest.also (skipped)" in result.feedback_md

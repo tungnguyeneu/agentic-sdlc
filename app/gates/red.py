@@ -5,7 +5,8 @@ the same build command runs again. New tests are the ids the baseline did not ha
 - there are no new tests;
 - an existing test that passed in the baseline now fails;
 - a new test fails with an exception type outside the pack's list (a compile-time stub mistake, an NPE, ...);
-- a new test passes (a stub holds real logic) or is skipped.
+- a new test passes (a stub holds real logic) or is skipped;
+- an existing test that passed in the baseline was removed or is now skipped.
 """
 
 import json
@@ -37,6 +38,9 @@ def red_verdict(
     new = sorted(k for k in outcomes if k not in baseline)
     failures = {f"{f.classname}.{f.name}": f for f in summary.failed}
     broken = sorted(k for k, v in outcomes.items() if baseline.get(k) == "passed" and v == "failed")
+    previously_passing = sorted(k for k, v in baseline.items() if v == "passed")
+    vanished = [f"- {k} (removed)" for k in previously_passing if k not in outcomes]
+    vanished += [f"- {k} (skipped)" for k in previously_passing if outcomes.get(k) == "skipped"]
     unexpected = [k for k in new if k in failures and failures[k].type not in allowed_types]
     passing = [k for k in new if outcomes[k] == "passed"]
     skipped = [k for k in new if outcomes[k] == "skipped"]
@@ -50,6 +54,13 @@ def red_verdict(
         lines = [f"- {k}: {failures[k].type}: {failures[k].message}" if k in failures else f"- {k}" for k in broken]
         problems.append(
             (f"red: {len(broken)} existing test(s) now fail", _section("Existing tests now failing", lines))
+        )
+    if vanished:
+        problems.append(
+            (
+                f"red: {len(vanished)} existing test(s) removed or skipped",
+                _section("Existing passing tests must stay: these were removed or disabled", vanished),
+            )
         )
     if unexpected:
         lines = [f"- {k}: {failures[k].type or failures[k].kind}: {failures[k].message}" for k in unexpected]
@@ -97,20 +108,36 @@ def run_red_gate(ctx: GateContext, baseline: Mapping[str, str], allowed_types: S
     return run_gate_command("red", TITLE, ctx, verdict)
 
 
+class BaselineError(RuntimeError):
+    """The baseline run did not produce a trustworthy result (timeout, missing wrapper, broken build, bad reports)."""
+
+
 def red_baseline(ctx: GateContext, sha: str) -> dict[str, str]:
     """Test outcomes on checkpoint `sha`, cached in `<state>/red-baseline-<sha>.json` (restartable, no hidden state).
-    A baseline without reports (no tests yet, or the build fails) is empty."""
+
+    Only a completed run is cached: reports parsed, or no reports from a successful build (a repository without tests
+    yet). Anything else raises `BaselineError` and caches nothing, so a transient failure cannot turn every existing
+    test into a "new" one for the rest of the run.
+    """
     cache = ctx.state_dir / f"red-baseline-{sha}.json"
     if cache.is_file():
         cached: dict[str, str] = json.loads(cache.read_text())
         return cached
     found: dict[str, str] = {}
+    completed = False
 
     def verdict(ctx: GateContext, result: CommandResult, reports: list[Path], refs: tuple[str, ...]) -> GateResult:
+        nonlocal completed
+        if not reports and result.exit_code != 0:
+            summary = f"no test reports found (exit code {result.exit_code})"
+            return _fail("red-baseline", summary, TITLE, _output_section(result), refs)
         found.update(test_outcomes(reports))
+        completed = True
         return GateResult(gate="red-baseline", passed=True, summary="baseline")
 
-    run_gate_command("red-baseline", TITLE, ctx, verdict)
+    outcome = run_gate_command("red-baseline", TITLE, ctx, verdict)
+    if not completed:
+        raise BaselineError(f"baseline test run failed: {outcome.summary}")
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(found, sort_keys=True))
     return found

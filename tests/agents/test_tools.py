@@ -133,3 +133,33 @@ def test_glob_and_grep_confined(tmp_path: Path) -> None:
     observations = _converse(tmp_path, script)
     assert observations[0].startswith("denied: outside repository")
     assert "A.java" in observations[1]
+
+
+def test_glob_and_grep_cannot_escape_through_pattern_or_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SDK resolves a relative `path` against the process cwd and takes the search root from an absolute glob
+    pattern; neither may reach outside the repository."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("TOPSECRET\n")
+    repo = (tmp_path / "repo").resolve()
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "A.java").write_text("class A {}\n")
+    monkeypatch.chdir(tmp_path)  # relative "outside" would resolve here if not anchored at the repository
+    script = [
+        tool_call("glob", 1, pattern=f"{outside}/*"),
+        tool_call("glob", 2, pattern="*", path="outside"),
+        tool_call("grep", 3, pattern="TOPSECRET", path="outside"),
+        tool_call("glob", 4, pattern="../outside/*"),
+        tool_call("glob", 5, pattern="~/*"),
+        tool_call("grep", 6, pattern="TOPSECRET", include="../**"),
+        tool_call("glob", 7, pattern="**/*.java"),
+    ]
+    observations = _converse(tmp_path, script)
+    assert all("secret.txt" not in o for o in observations[:6]), observations
+    assert observations[0].startswith("denied: pattern not allowed")
+    assert observations[3].startswith("denied: pattern not allowed")
+    assert observations[4].startswith("denied: pattern not allowed")
+    assert observations[5].startswith("denied: pattern not allowed")
+    assert "A.java" in observations[6]

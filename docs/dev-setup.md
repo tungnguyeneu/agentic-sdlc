@@ -127,6 +127,7 @@ docker compose -f dev/compose.yaml ps
   `SDLC_LLM_INPUT_COST_PER_MTOK` / `SDLC_LLM_OUTPUT_COST_PER_MTOK` (USD per million tokens, from the model page)
   or the recorded cost stays 0 (tokens are always counted). Network: `openrouter.ai`.
 - Agent stages (Plan, Tests, Implement) run only when `SDLC_LLM_MODEL` is set; without it they stay dummies.
+- The agent's glob and grep tools need ripgrep (`rg`) on the PATH (`sudo apt install ripgrep`).
 - Real-LLM test (costs money, a few minutes): `SDLC_LLM_TESTS=1 SDLC_JAVA_TESTS=1 uv run pytest -m llm -s`.
 
 ### 4.5 `.env`

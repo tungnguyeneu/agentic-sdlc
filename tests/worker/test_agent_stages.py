@@ -223,3 +223,26 @@ def test_make_formatter_runs_pack_command(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert (root / "formatted.txt").read_text() == "--no-daemon --console=plain spotlessApply\n"
     assert result.log_path == ctx.workspace.state_dir / "logs" / "formatter-1.log"
+
+
+def test_tests_stage_formats_before_red_check(tmp_path: Path) -> None:
+    """Spotless formats the whole project; formatting test sources at the end of Tests keeps Implement's run from
+    touching src/test (protected there), which would fail the diff gate."""
+    from dataclasses import replace
+
+    from app.core.repo_config import load_repo_config
+
+    calls: list[str] = []
+    red = FakeRedGate()
+    deps = _formatter_deps(FakeRunner(script=lambda workdir: calls.append("agent")), calls)
+    deps = replace(deps, red_gate=red)
+    ctx = replace(_ctx(tmp_path, Stage.TESTS), repo_config=load_repo_config({"formatter": "spotless"}))
+    outcome = make_agent_handlers(deps)[Stage.TESTS](ctx)
+    assert isinstance(outcome, StageOutcome) and outcome.report.passed
+    assert calls == ["agent", "spotless"]
+    assert red.events == ["prepare", "check"]
+    failing = replace(_formatter_deps(FakeRunner(), [], exit_code=1), red_gate=FakeRedGate())
+    report = make_agent_handlers(failing)[Stage.TESTS](
+        replace(_ctx(tmp_path / "b", Stage.TESTS), repo_config=load_repo_config({"formatter": "spotless"}))
+    )
+    assert isinstance(report, StageReport) and report.summary == "formatter failed (exit code 1)"

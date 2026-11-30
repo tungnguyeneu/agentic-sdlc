@@ -6,6 +6,7 @@ Tools are registered once, at import; each conversation passes its policy as JSO
 """
 
 import itertools
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
@@ -47,13 +48,17 @@ class _Guard(ToolExecutor[Any, Any]):
         check: Callable[[Any], str | None],
         deny: Callable[[Any, str], Observation],
         before: Callable[[Any], None] | None = None,
+        anchor: Callable[[Any], Any] | None = None,
     ) -> None:
+        self._anchor = anchor
         self._inner = inner
         self._check = check
         self._deny = deny
         self._before = before
 
     def __call__(self, action: Any, conversation: "LocalConversation | None" = None) -> Any:
+        if self._anchor is not None:
+            action = self._anchor(action)  # the inner executor sees exactly the path that was checked
         reason = self._check(action)
         if reason is not None:
             return self._deny(action, f"denied: {reason}")
@@ -73,13 +78,36 @@ def _guarded[T: ToolDefinition[Any, Any]](
     check: Callable[[Any], str | None],
     deny: Callable[[Any, str], Observation],
     before: Callable[[Any], None] | None = None,
+    anchor: Callable[[Any], Any] | None = None,
 ) -> list[T]:
     guarded: list[T] = []
     for tool in tools:
         if tool.executor is None:
             raise ValueError(f"tool {tool.name} has no executor")
-        guarded.append(tool.set_executor(_Guard(tool.executor, check, deny, before)))
+        guarded.append(tool.set_executor(_Guard(tool.executor, check, deny, before, anchor)))
     return guarded
+
+
+def _anchored(root: str) -> Callable[[Any], Any]:
+    """A missing or relative `path` becomes absolute under the repository root (the SDK would resolve it against the
+    process working directory)."""
+
+    def anchor(action: Any) -> Any:
+        path = action.path
+        if not path:
+            return action.model_copy(update={"path": root})
+        if not os.path.isabs(path):
+            return action.model_copy(update={"path": os.path.join(root, path)})
+        return action
+
+    return anchor
+
+
+def _pattern_reason(pattern: str | None) -> str | None:
+    """Glob patterns stay relative to the search path: no absolute or home patterns, no `..` segments."""
+    if pattern and (pattern.startswith(("/", "~")) or ".." in Path(pattern).parts):
+        return f"pattern not allowed: {pattern}"
+    return None
 
 
 def _policy(conv_state: "ConversationState", writable: Sequence[str] = (), protected: Sequence[str] = ()) -> PathPolicy:
@@ -107,7 +135,8 @@ class SdlcFileEditorTool(FileEditorTool):
             if action.command == "create":
                 Path(conv_state.workspace.working_dir, action.path).parent.mkdir(parents=True, exist_ok=True)
 
-        return _guarded(FileEditorTool.create(conv_state), check, deny, make_parents)
+        root = conv_state.workspace.working_dir
+        return _guarded(FileEditorTool.create(conv_state), check, deny, make_parents, _anchored(root))
 
 
 class SdlcGlobTool(GlobTool):
@@ -120,7 +149,10 @@ class SdlcGlobTool(GlobTool):
             search = action.path or root
             return GlobObservation.from_text(text, is_error=True, files=[], pattern=action.pattern, search_path=search)
 
-        return _guarded(GlobTool.create(conv_state), lambda a: policy.check_read(a.path or root), deny)
+        def check(action: GlobAction) -> str | None:
+            return _pattern_reason(action.pattern) or policy.check_read(action.path or root)
+
+        return _guarded(GlobTool.create(conv_state), check, deny, anchor=_anchored(root))
 
 
 class SdlcGrepTool(GrepTool):
@@ -135,7 +167,10 @@ class SdlcGrepTool(GrepTool):
                 text, is_error=True, matches=[], pattern=action.pattern, search_path=search
             )
 
-        return _guarded(GrepTool.create(conv_state), lambda a: policy.check_read(a.path or root), deny)
+        def check(action: GrepAction) -> str | None:
+            return _pattern_reason(action.include) or policy.check_read(action.path or root)
+
+        return _guarded(GrepTool.create(conv_state), check, deny, anchor=_anchored(root))
 
 
 class RunCommandAction(Action):

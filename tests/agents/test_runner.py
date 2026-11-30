@@ -51,7 +51,7 @@ def test_runner_finished_with_usage(tmp_path: Path) -> None:
     assert result.usage.cost_usd == 0.0
     assert (repo / "a.txt").read_text() == "a"
     assert {e.kind for e in events} >= {"action", "observation"}
-    assert (tmp_path / "state" / "conversations" / "implement-1").is_dir()
+    assert not (tmp_path / "state" / "conversations").exists()
 
 
 def test_runner_maps_llm_error(tmp_path: Path) -> None:
@@ -120,3 +120,13 @@ def test_runner_llm_uses_configured_prices(tmp_path: Path) -> None:
         log_prefix="plan-1",
     )._make_llm(_profile())
     assert (unpriced.input_cost_per_token, unpriced.output_cost_per_token) == (None, None)
+
+
+def test_secret_never_written_to_state_dir(tmp_path: Path) -> None:
+    """The SDK's on-disk event store is not redacted, so conversations are not persisted at all (rule 4)."""
+    repo = _repo(tmp_path)
+    (repo / "config.txt").write_text(f"key={SECRET}\n")
+    llm = TestLLM.from_messages([tool_call("file_editor", command="view", path=str(repo / "config.txt")), finish()])
+    _runner(tmp_path, llm).run(_profile(), "x", repo, lambda e: None)
+    leaked = [p for p in (tmp_path / "state").rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
+    assert leaked == []

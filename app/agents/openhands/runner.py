@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 from openhands.sdk import Agent, LocalConversation
 from openhands.sdk.context import AgentContext
@@ -109,15 +110,19 @@ class OpenHandsRunner:
         conversation = LocalConversation(
             agent=agent,
             workspace=str(workdir.resolve()),
-            persistence_dir=str(self._state_dir / "conversations" / self._log_prefix),
+            # Not persisted: the SDK's event store is not redacted, and each attempt starts a fresh conversation.
+            persistence_dir=None,
             callbacks=[callback],
             max_iteration_per_run=profile.max_iterations,
             visualizer=None,
         )
         error: str | None = None
         try:
-            conversation.send_message(prompt)  # type: ignore[arg-type]  # the SDK's @observe decorator erases the signature
-            conversation.run()
+            # The SDK's @observe decorator erases these signatures (mypy's verdict even depends on its cache state),
+            # so they are called through an untyped reference.
+            untyped: Any = conversation
+            untyped.send_message(prompt)
+            untyped.run()
         except Exception as exc:
             error = redact(_error(exc))
         status = self._status(conversation.state.execution_status, error, max_iterations)

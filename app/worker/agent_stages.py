@@ -120,12 +120,33 @@ def tests_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
     )
 
 
+def _format(ctx: StageContext, deps: AgentStageDeps, result: AgentResult) -> StageReport | None:
+    """Runs the configured formatter (code, not agent); a failed report, or None when it passed or none is set.
+
+    It runs at the end of Tests as well as Implement: formatters such as Spotless format the whole project, so test
+    sources must already be formatted when Implement (which may not touch them) runs it."""
+    if ctx.repo_config.formatter == "none":
+        return None
+    if deps.formatter is None:
+        raise ValueError(f"formatter {ctx.repo_config.formatter!r} configured but this worker has no formatter")
+    command = deps.formatter(ctx, ctx.repo_config.formatter)
+    if command.timed_out:
+        return StageReport(stage=ctx.stage, passed=False, summary="formatter timed out", **_usage(result))
+    if command.exit_code != 0:
+        summary = f"formatter failed (exit code {command.exit_code})"
+        return StageReport(stage=ctx.stage, passed=False, summary=summary, **_usage(result))
+    return None
+
+
 def _tests_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
         deps.red_gate.prepare(ctx)
         result, report = _run_agent(ctx, deps, "test_writer", tests_prompt(ctx, deps))
         if not report.passed:
             return report
+        formatted = _format(ctx, deps, result)
+        if formatted is not None:
+            return formatted
         gate = deps.red_gate.check(ctx)
         return StageOutcome(
             StageReport(stage=ctx.stage, passed=gate.passed, summary=gate.summary, **_usage(result)), gate
@@ -148,17 +169,9 @@ def implement_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
 def _implement_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
         result, report = _run_agent(ctx, deps, "implementer", implement_prompt(ctx, deps))
-        if not report.passed or ctx.repo_config.formatter == "none":
+        if not report.passed:
             return report
-        if deps.formatter is None:
-            raise ValueError(f"formatter {ctx.repo_config.formatter!r} configured but this worker has no formatter")
-        command = deps.formatter(ctx, ctx.repo_config.formatter)
-        if command.timed_out:
-            return StageReport(stage=ctx.stage, passed=False, summary="formatter timed out", **_usage(result))
-        if command.exit_code != 0:
-            summary = f"formatter failed (exit code {command.exit_code})"
-            return StageReport(stage=ctx.stage, passed=False, summary=summary, **_usage(result))
-        return report
+        return _format(ctx, deps, result) or report
 
     return handle
 
