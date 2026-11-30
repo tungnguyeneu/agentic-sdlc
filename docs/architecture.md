@@ -143,7 +143,17 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
   real tickets: same model, same tickets, compare cost per green PR, steps per stage, gate loops and escalations.
 
 ## 5. Gates
-- `Gate` interface: `async def run(workspace, config) -> GateResult(passed, summary, report_refs, feedback_md)`.
+- `Gate` interface (synchronous; the worker runs one gate at a time): `run(GateContext) -> GateResult(passed,
+  summary, report_refs, feedback_md)`.
+- Each gate runs its own command and first deletes its own report files, so a stale report can never make it green.
+  Missing reports fail the gate. Reports that are too large (over 20 MB, or over 5,000 files) fail it with
+  `report rejected`.
+- Coverage gate: diff coverage of the changed lines (added or modified, under the pack's main source roots) against the
+  run base, the base-branch commit cloned at setup. Only lines the coverage report lists count; default threshold
+  0.90 (`coverage.threshold`).
+- A failed gate writes `feedback-<N>.md` as a run artifact (stored by the control plane, never in the repository) and
+  sends the run back to Implement. A per-gate retry cap or the global budget (`retry_caps`, §13) ends the run in
+  `ESCALATED`.
 - Gate logic is generic; the stack pack supplies the commands and report formats (§3.1).
 - Java pack: build runs `./gradlew` or `./mvnw` from the repo (never a global install), with `--no-daemon` for Gradle.
   Gate commands are run by worker code, never by the agent. A build runs untrusted code (build scripts, tests,
@@ -431,3 +441,8 @@ optional_gates: { approve_tests: false, mutation_testing: false }
 - 2026-11-30: No BDD in V1; the plan carries acceptance criteria. BDD becomes an optional per-repository feature later.
 - 2026-11-30: The platform is stack-agnostic; stack-specific tools, paths, parsers, images and agent profiles live in
   stack packs. V1 ships the Java / Spring Boot pack; Python and Angular packs come later.
+- 2026-11-30 (M3): the `Gate` interface is synchronous (the worker runs one gate at a time). Each gate runs its own
+  command (Gradle: `test`; `checkstyleMain checkstyleTest`; `test jacocoTestReport`) and deletes its own reports
+  first. Diff coverage is measured against the run base. Feedback is a run artifact outside the repository. Defaults:
+  retry caps 3 per gate, global budget 6; reaching either ends the run in `ESCALATED`. Report XML may declare a
+  DOCTYPE (JaCoCo does); entity declarations and external references stay forbidden.

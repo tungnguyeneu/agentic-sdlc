@@ -15,7 +15,8 @@ Update this document when they do.
 | Docker | Engine + Compose v2 | Your user in the `docker` group |
 | `vm.max_map_count` | ≥ 524288 | Needed by SonarQube (Elasticsearch) |
 | `uv` | recent | Python 3.12+ is installed by `uv` |
-| JDK 21 | Temurin | Only on the host while the worker runs in-process (M1–M7) |
+| JDK 21 | Temurin | Only on the host while the worker runs in-process (M1–M7); `SDLC_JAVA_HOME` if not on `PATH` |
+| Network | Maven Central, Gradle | From M3: `repo.maven.apache.org`, `services.gradle.org`, `downloads.gradle.org`, `plugins.gradle.org`, and GitHub release downloads (Gradle distributions redirect there) |
 | Git | any recent | |
 
 Checks:
@@ -147,7 +148,10 @@ Open `http://127.0.0.1:8100`. Port 8100 avoids 8000, which other local tools oft
 approve runs.
 
 Worker workspaces (clones) live in `~/.cache/agentic-sdlc/runs/<run id>/` (`SDLC_WORK_DIR` to change) and are kept
-after the run for inspection.
+after the run for inspection. Gate logs are in each run's `state/logs/`, feedback files in
+`~/.cache/agentic-sdlc/artifacts/<run id>/`, and build caches per repository in `~/.cache/agentic-sdlc/cache/`.
+The target repository's `.gitignore` must ignore its build outputs (`build/`, `.gradle/`, `target/`); otherwise the
+diff gate fails the run at the first gate.
 
 Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
 `uv run python -m app.worker.main --run-id <id>`.
@@ -158,7 +162,7 @@ Worker (dev): started in-process by `InProcessLauncher` when a run is created, o
 |---|---|---|
 | M0–M1 | `uv run pytest` (SQLite); DB tests against Postgres | compose `postgres` |
 | M2 | clone, checkpoints, diff gate on `samples/spring-sample` | local bare repo as remote (no Gitea yet) |
-| M3 | gates on the sample repo: `main` green, a broken branch red with correct `feedback-N.md` | JDK 21 |
+| M3 | gates on the sample repo: `main` green, a broken branch red with correct `feedback-N.md` (`SDLC_JAVA_TESTS=1 uv run pytest -m java`) | JDK 21, network (§1) |
 | M4 | spec → feature implemented on the sample repo, gates green | LLM key |
 | M5 | review agent + Sonar gate (no open issues on changed lines) | `sonarqube` |
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea | `gitea` |
