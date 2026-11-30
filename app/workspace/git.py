@@ -47,6 +47,10 @@ class GitWorkspace:
     def root(self) -> Path:
         return self._root
 
+    @property
+    def state_dir(self) -> Path:
+        return self._state
+
     def _git(self, *args: str, check: bool = True) -> bytes:
         return git(list(args), cwd=self._root, home=self._state, check=check).stdout
 

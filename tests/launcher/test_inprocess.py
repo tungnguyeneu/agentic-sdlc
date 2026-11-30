@@ -1,3 +1,4 @@
+import hashlib
 import threading
 from pathlib import Path
 
@@ -5,17 +6,22 @@ import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
+from app.core.settings import Settings
 from app.core.states import InvalidTransition, RunStatus
+from app.db.models import Artifact
 from app.db.session import session_scope
-from app.launcher.inprocess import InProcessLauncher, run_inline
+from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.worker.client import ControlPlaneClient
 from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
+from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
 
 
 def test_inline_run_reaches_done(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = queue_run(session_factory, remote_url(tmp_path))
-    assert run_inline(rid, session_factory, real_worker(tmp_path)) is RunStatus.DONE
+    assert (
+        run_inline(rid, session_factory, real_worker(tmp_path), artifact_dir=tmp_path / "artifacts") is RunStatus.DONE
+    )
     run = load(session_factory, rid)
     assert run.status == RunStatus.DONE
     assert len(run.stage_results) == 9
@@ -27,7 +33,9 @@ def test_inline_run_reaches_done(session_factory: sessionmaker[Session], tmp_pat
 
 def test_launcher_runs_in_thread(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = claimed_run(session_factory, remote_url(tmp_path))
-    launcher = InProcessLauncher(session_factory, max_parallel=2, worker_fn=real_worker(tmp_path))
+    launcher = InProcessLauncher(
+        session_factory, max_parallel=2, worker_fn=real_worker(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
     launcher.launch(rid)
     launcher.shutdown(wait=True)
     assert load(session_factory, rid).status == RunStatus.DONE
@@ -37,9 +45,9 @@ def _crash(run_id: int, client: ControlPlaneClient) -> RunStatus:
     raise RuntimeError("kaboom")
 
 
-def test_launcher_marks_crashed_worker_failed(session_factory: sessionmaker[Session]) -> None:
+def test_launcher_marks_crashed_worker_failed(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = claimed_run(session_factory)
-    launcher = InProcessLauncher(session_factory, max_parallel=1, worker_fn=_crash)
+    launcher = InProcessLauncher(session_factory, max_parallel=1, worker_fn=_crash, artifact_dir=tmp_path / "artifacts")
     launcher.launch(rid)
     launcher.shutdown(wait=True)
     run = load(session_factory, rid)
@@ -47,14 +55,16 @@ def test_launcher_marks_crashed_worker_failed(session_factory: sessionmaker[Sess
     assert run.error == "RuntimeError: kaboom"
 
 
-def test_launcher_capacity(session_factory: sessionmaker[Session]) -> None:
+def test_launcher_capacity(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     release = threading.Event()
 
     def blocking(run_id: int, client: ControlPlaneClient) -> RunStatus:
         release.wait(5)
         return RunStatus.DONE
 
-    launcher = InProcessLauncher(session_factory, max_parallel=1, worker_fn=blocking)
+    launcher = InProcessLauncher(
+        session_factory, max_parallel=1, worker_fn=blocking, artifact_dir=tmp_path / "artifacts"
+    )
     assert launcher.has_capacity()
     launcher.launch(1)
     assert not launcher.has_capacity()
@@ -67,7 +77,52 @@ def test_client_finish_on_cancelled_run_raises(session_factory: sessionmaker[Ses
     rid = claimed_run(session_factory)
     with session_scope(session_factory) as s:
         RunService(s).transition(rid, RunStatus.CANCELLED, actor="me")
-    client = InProcessControlPlaneClient(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
     with pytest.raises(InvalidTransition):
         client.finish_run(rid, RunStatus.DONE)
     assert load(session_factory, rid).status == RunStatus.CANCELLED
+
+
+def test_put_artifact_and_finish_validation(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    client.put_artifact(rid, "feedback-1.md", b"# Feedback 1\n")
+    path = tmp_path / "artifacts" / str(rid) / "feedback-1.md"
+    assert path.read_bytes() == b"# Feedback 1\n"
+    with session_scope(session_factory) as s:
+        row = s.query(Artifact).filter_by(run_id=rid).one()
+        assert (row.name, row.version, row.storage_ref) == ("feedback-1.md", 1, str(path))
+        assert row.sha256 == hashlib.sha256(b"# Feedback 1\n").hexdigest()
+    for bad in ("../x", ".hidden", "a/b", "", "x" * 101):
+        with pytest.raises(ValueError):
+            client.put_artifact(rid, bad, b"")
+    for status in (RunStatus.RUNNING, RunStatus.QUEUED, RunStatus.CANCELLED):
+        with pytest.raises(ValueError):
+            client.finish_run(rid, status)
+    assert load(session_factory, rid).status == RunStatus.RUNNING
+
+
+def test_escalated_run_state(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    rid = queue_run(session_factory)
+
+    def escalate(run_id: int, client: ControlPlaneClient) -> RunStatus:
+        client.finish_run(run_id, RunStatus.ESCALATED, error="style: 1 violation(s)")
+        return RunStatus.ESCALATED
+
+    assert run_inline(rid, session_factory, escalate, artifact_dir=tmp_path / "a") is RunStatus.ESCALATED
+    run = load(session_factory, rid)
+    assert (run.status, run.job.status, run.error) == (RunStatus.ESCALATED, "ESCALATED", "style: 1 violation(s)")
+
+
+def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """Without gradlew the build gate fails until the retry cap escalates the run."""
+    rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES))
+    settings = Settings(_env_file=None, work_dir=tmp_path / "work")
+    status = run_inline(rid, session_factory, default_worker_fn(settings), artifact_dir=tmp_path / "work" / "artifacts")
+    assert status is RunStatus.ESCALATED
+    run = load(session_factory, rid)
+    assert run.error == "build wrapper missing: gradlew"
+    builds = [r for r in run.stage_results if r.stage == "build"]
+    assert [r.status for r in builds] == ["failed"] * 4
+    feedback = sorted(p.name for p in (tmp_path / "work" / "artifacts" / str(rid)).iterdir())
+    assert feedback == ["feedback-1.md", "feedback-2.md", "feedback-3.md", "feedback-4.md"]

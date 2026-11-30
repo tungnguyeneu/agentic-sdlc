@@ -29,7 +29,7 @@ def run_git(args: Sequence[str], cwd: Path) -> str:
     return subprocess.run(cmd, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def make_remote(tmp: Path, files: Mapping[str, str], *, branch: str = "main") -> str:
+def make_remote(tmp: Path, files: Mapping[str, str], *, branch: str = "main", executable: Sequence[str] = ()) -> str:
     """Create a bare repository with one commit of `files`; return its file:// URL."""
     work = tmp / "seed"
     work.mkdir(parents=True)
@@ -38,6 +38,8 @@ def make_remote(tmp: Path, files: Mapping[str, str], *, branch: str = "main") ->
         path = work / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
+        if rel in executable:
+            path.chmod(0o755)
     run_git(["add", "-A"], work)
     run_git(["commit", "-q", "-m", "seed"], work)
     bare = tmp / "remote.git"

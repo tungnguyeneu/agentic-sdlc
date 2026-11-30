@@ -21,7 +21,12 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
     try:
-        status = run_inline(args.run_id, make_session_factory(engine), default_worker_fn(settings))
+        status = run_inline(
+            args.run_id,
+            make_session_factory(engine),
+            default_worker_fn(settings),
+            artifact_dir=settings.work_dir / "artifacts",
+        )
     finally:
         engine.dispose()
     print(f"run {args.run_id}: {status}")

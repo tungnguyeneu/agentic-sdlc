@@ -1,5 +1,6 @@
 """Workspace factories for the worker (in-process dev layout)."""
 
+import hashlib
 from pathlib import Path
 
 from app.worker.client import JobSpec
@@ -21,3 +22,8 @@ def local_workspace_factory(work_dir: Path, *, author_name: str, author_email: s
         return GitWorkspace(repo, run_dir / "state", author_name=author_name, author_email=author_email)
 
     return make
+
+
+def repo_cache_dir(work_dir: Path, repository_url: str) -> Path:
+    """Per-repository build cache (architecture §11): never shared between repositories."""
+    return work_dir / "cache" / hashlib.sha256(repository_url.encode()).hexdigest()[:16]

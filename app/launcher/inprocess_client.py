@@ -1,22 +1,29 @@
 """In-process ControlPlaneClient (dev): calls RunService directly, one transaction per call."""
 
+import hashlib
 import logging
+import re
+from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
 from app.core.states import RunStatus, Stage
 from app.core.validation import run_branch_name
+from app.db.models import Artifact
 from app.db.session import session_scope
 from app.worker.client import JobSpec, StageReport
 
 WORKER = "worker"
+FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED})
+ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 run_logger = logging.getLogger("app.worker.run")
 
 
 class InProcessControlPlaneClient:
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(self, session_factory: sessionmaker[Session], *, artifact_dir: Path) -> None:
         self._factory = session_factory
+        self._artifact_dir = artifact_dir
 
     def get_job(self, run_id: int) -> JobSpec:
         with session_scope(self._factory) as s:
@@ -33,6 +40,8 @@ class InProcessControlPlaneClient:
                 request_text=job.request_text,
                 entry_stage=Stage(job.entry_stage),
                 config=dict(work_item.repository.config),
+                stack=work_item.repository.stack,
+                build_tool=work_item.repository.build_tool,
             )
 
     def stage_started(self, run_id: int, stage: Stage) -> None:
@@ -53,6 +62,27 @@ class InProcessControlPlaneClient:
         with session_scope(self._factory) as s:
             RunService(s).heartbeat(run_id)
 
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> None:
+        """Writes `<artifact_dir>/<run_id>/<name>` (never inside the repository) and records it."""
+        if not ARTIFACT_NAME.match(name) or name.startswith("."):
+            raise ValueError(f"invalid artifact name: {name!r}")
+        path = self._artifact_dir / str(run_id) / name
+        with session_scope(self._factory) as s:
+            RunService(s).get_run(run_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            s.add(
+                Artifact(
+                    run_id=run_id,
+                    name=name,
+                    version=1,
+                    storage_ref=str(path),
+                    sha256=hashlib.sha256(content).hexdigest(),
+                )
+            )
+
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
+        if status not in FINAL_STATUSES:
+            raise ValueError(f"a worker may only finish a run as DONE, FAILED or ESCALATED, not {status}")
         with session_scope(self._factory) as s:
             RunService(s).transition(run_id, status, actor=WORKER, error=error)

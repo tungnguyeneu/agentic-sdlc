@@ -47,6 +47,9 @@ class RecordingClient:
     def heartbeat(self, run_id: int) -> None:
         self.calls.append(("heartbeat", (run_id,)))
 
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> None:
+        self.calls.append(("put_artifact", (run_id, name, content)))
+
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         self.calls.append(("finish_run", (run_id, status, error)))
 
@@ -64,6 +67,10 @@ class FakeWorkspace:
     @property
     def root(self) -> Path:
         return self._root
+
+    @property
+    def state_dir(self) -> Path:
+        return self._root.parent / "state"
 
     def clone(self, url: str, base_branch: str) -> str:
         self._root.mkdir(parents=True, exist_ok=True)

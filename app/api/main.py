@@ -24,7 +24,10 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
             yield
             return
         launcher = InProcessLauncher(
-            factory, max_parallel=settings.max_parallel_runs, worker_fn=default_worker_fn(settings)
+            factory,
+            max_parallel=settings.max_parallel_runs,
+            worker_fn=default_worker_fn(settings),
+            artifact_dir=settings.work_dir / "artifacts",
         )
         dispatcher = Dispatcher(
             factory,
