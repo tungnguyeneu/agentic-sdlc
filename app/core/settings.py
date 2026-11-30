@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +19,8 @@ class Settings(BaseSettings):
     work_dir: Path = Path.home() / ".cache" / "agentic-sdlc"
     git_author_name: str = "sdlc-bot"
     git_author_email: str = "sdlc-bot@localhost"
+    git_base_url: str = "http://localhost:3000"
+    git_api_token: SecretStr | None = None  # control plane only: PR creation (dev: from .env)
 
 
 @lru_cache
