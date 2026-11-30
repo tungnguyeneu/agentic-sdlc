@@ -37,7 +37,7 @@ Alternative: run the worker inside the `worker-java` image from the start (more 
 
 ```
 Host
-├─ control plane   uv run uvicorn ... --host 127.0.0.1 --port 8000   (UI + API)
+├─ control plane   uv run uvicorn ... --host 127.0.0.1 --port 8100   (UI + API)
 ├─ worker          in-process with the control plane (M1–M7)
 └─ docker compose (dev/compose.yaml), all ports bound to 127.0.0.1
     ├─ postgres      :5432   control plane database
@@ -54,11 +54,12 @@ Addresses differ by where the caller runs:
 | Postgres | `localhost:5432` | never (the worker has no DB access) |
 | Gitea | `http://localhost:3000` | `http://gitea:3000` |
 | SonarQube | `http://localhost:9000` | `http://sonarqube:9000` |
-| Control plane | `http://localhost:8000` | `http://host.docker.internal:8000` (add `host-gateway` mapping) |
+| Control plane | `http://localhost:8100` | `http://host.docker.internal:8100` (add `host-gateway` mapping) |
 
 ## 3. Planned `dev/compose.yaml` (sketch)
 
-Pin image versions in M0.
+The real file is `dev/compose.yaml`; it pins exact image versions (Postgres 16.16, Gitea 1.27.3,
+SonarQube Community Build 26.11) and adds a Postgres healthcheck and a SonarQube logs volume.
 
 ```yaml
 services:
@@ -89,7 +90,7 @@ volumes: { pgdata: {}, giteadata: {}, sonardata: {}, sonarext: {} }
 
 ### 4.1 Start the services
 ```bash
-docker compose -f dev/compose.yaml up -d
+docker compose -f dev/compose.yaml up -d --wait   # --wait returns when Postgres is healthy
 docker compose -f dev/compose.yaml ps
 ```
 
@@ -137,9 +138,9 @@ In dev the control plane reads secrets from `.env`. In the worker container (M8)
 ```bash
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload
 ```
-Open `http://127.0.0.1:8000`. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
+Open `http://127.0.0.1:8100`. Port 8100 avoids 8000, which other local tools often use. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
 approve runs.
 
 Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
@@ -155,7 +156,7 @@ Worker (dev): started in-process by `InProcessLauncher` when a run is created, o
 | M4 | spec → feature implemented on the sample repo, gates green | LLM key |
 | M5 | review agent + Sonar quality gate | `sonarqube` |
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea | `gitea` |
-| M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8000` |
+| M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8100` |
 | M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |
 | M9 | follow-up job and mailbox message on the same PR | as M8 |
 

@@ -1,0 +1,42 @@
+# Local dev services for agentic-sdlc. See docs/dev-setup.md.
+# All ports are bound to 127.0.0.1: V1 has no login.
+name: agentic-sdlc
+
+services:
+  postgres:
+    image: postgres:16.16
+    environment:
+      POSTGRES_USER: sdlc
+      POSTGRES_PASSWORD: sdlc
+      POSTGRES_DB: sdlc
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sdlc -d sdlc"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  gitea:
+    image: gitea/gitea:1.27.3
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://localhost:3000/
+      GITEA__security__INSTALL_LOCK: "true"
+    ports: ["127.0.0.1:3000:3000"]
+    volumes: [giteadata:/data]
+
+  sonarqube:
+    image: sonarqube:26.11.0.134175-community
+    ports: ["127.0.0.1:9000:9000"]
+    volumes:
+      - sonardata:/opt/sonarqube/data
+      - sonarext:/opt/sonarqube/extensions
+      - sonarlogs:/opt/sonarqube/logs
+
+volumes:
+  pgdata: {}
+  giteadata: {}
+  sonardata: {}
+  sonarext: {}
+  sonarlogs: {}

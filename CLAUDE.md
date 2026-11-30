@@ -28,12 +28,15 @@ Read before any work:
   non-sensitive repositories. The runner/sandbox design (§12.4) comes after the PoC; do not build it in V1.
 
 ## Commands
-Fill this section as commands are created. Expected:
+Keep this list in sync with what exists. Not yet built: worker entry point (M1), worker image (M8).
 - `docker compose -f dev/compose.yaml up -d` — local Postgres, Gitea, SonarQube
-- `uv run pytest` — tests
-- `uv run ruff check . && uv run mypy app` — lint and types
+- `uv sync` — install dependencies (Python 3.12, from `.python-version`)
+- `uv run pytest` — tests (SQLite; the Postgres test is skipped)
+- `SDLC_TEST_DATABASE_URL=postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc uv run pytest -m postgres` — Postgres tests
+- `uv run ruff check . && uv run ruff format --check . && uv run mypy app` — lint, format and types
+- `uv run pre-commit run --all-files` — all hooks (install once with `uv run pre-commit install`)
 - `uv run alembic upgrade head` — migrations
-- `uv run uvicorn app.api.main:app --reload` — control plane
+- `uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload` — control plane (never `0.0.0.0`)
 - `uv run python -m app.worker.main --run-id <id>` — worker (in-process/dev)
 - `docker build --target worker-java -t agentic-sdlc-worker-java .` — Java worker image
 
