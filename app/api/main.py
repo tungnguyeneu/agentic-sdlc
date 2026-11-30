@@ -1,16 +1,53 @@
 """Control plane FastAPI application."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api.routes import repositories, runs
+from app.core.settings import Settings, get_settings
+from app.db.session import make_engine, make_session_factory
+from app.launcher.dispatcher import Dispatcher
+from app.launcher.inprocess import InProcessLauncher
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(title="agentic-sdlc control plane")
+def create_app(settings: Settings | None = None, session_factory: sessionmaker[Session] | None = None) -> FastAPI:
+    """Build the app. Never connects to the database; the dispatcher starts in the lifespan."""
+    settings = settings or get_settings()
+    factory = session_factory or make_session_factory(make_engine(settings.database_url))
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if not settings.dispatcher_enabled:
+            yield
+            return
+        launcher = InProcessLauncher(factory, max_parallel=settings.max_parallel_runs)
+        dispatcher = Dispatcher(
+            factory,
+            launcher,
+            interval_s=settings.dispatch_interval_s,
+            heartbeat_timeout_s=settings.heartbeat_timeout_s,
+        )
+        dispatcher.start()
+        try:
+            yield
+        finally:
+            dispatcher.stop()
+            launcher.shutdown(wait=False)
+
+    app = FastAPI(title="agentic-sdlc control plane", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.session_factory = factory
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         """Liveness only: never touches the database."""
         return {"status": "ok"}
 
+    app.include_router(repositories.router)
+    app.include_router(runs.router)
     return app
 
 
