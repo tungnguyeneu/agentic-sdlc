@@ -100,6 +100,7 @@ class OpenHandsRunner:
             log_prefix=f"agent-{self._log_prefix}",
             review_output=Path(profile.review_output) if profile.review_output else None,
             criteria_ids=profile.criteria_ids,
+            question_output=Path(profile.question_output) if profile.question_output else None,
         )
         context = AgentContext(
             load_user_skills=False,

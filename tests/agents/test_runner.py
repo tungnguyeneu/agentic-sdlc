@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from openhands.sdk.llm import LLM
@@ -27,7 +28,9 @@ def _runner(tmp_path: Path, llm: LLM) -> OpenHandsRunner:
 
 
 def _profile(max_iterations: int = 20) -> AgentProfile:
-    profile = load_profile("implementer").bind(writable=("**",), protected=(), commands=())
+    profile = load_profile("implementer").bind(
+        writable=("**",), protected=(), commands=(), question_output="/nonexistent/question.json"
+    )
     return profile.model_copy(update={"max_iterations": max_iterations})
 
 
@@ -158,3 +161,18 @@ def test_reviewer_cannot_write_in_conversation(tmp_path: Path) -> None:
     assert not (repo / "src/main/X.java").exists()
     assert any("denied: not allowed in this stage" in e.text for e in events if e.kind == "observation")
     assert '"AC-1"' in out.read_text()
+
+
+def test_ask_human_in_conversation(tmp_path: Path) -> None:
+    """The planner's ask_human call goes through the SDK and records the question outside the repository."""
+    repo = _repo(tmp_path)
+    out = tmp_path / "state" / "question-plan-1.json"
+    profile = load_profile("planner").bind(writable=("**",), protected=(), commands=(), question_output=str(out))
+    llm = TestLLM.from_messages(
+        [tool_call("ask_human", 1, question="Which port?", options=["8080", "9090"]), finish("asked")]
+    )
+    events: list[AgentEvent] = []
+    result = _runner(tmp_path, llm).run(profile, "plan", repo, events.append)
+    assert result.status == "finished"
+    assert json.loads(out.read_text()) == {"question": "Which port?", "options": ["8080", "9090"]}
+    assert any("question recorded; call finish" in e.text for e in events if e.kind == "observation")

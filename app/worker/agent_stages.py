@@ -7,7 +7,7 @@ by code from the job, the plan file and the feedback; the agent never decides wh
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, TypedDict
 
@@ -22,7 +22,7 @@ from app.gates.process import CommandResult
 from app.gates.review import review_verdict
 from app.stacks.base import StackPack
 from app.worker.client import StageReport
-from app.worker.pipeline import StageContext, StageHandler, StageOutcome
+from app.worker.pipeline import AgentQuestion, StageContext, StageHandler, StageOutcome
 
 RunnerFactory = Callable[[StageContext, str], AgentRunner]
 REVIEW_ATTEMPTS = 2  # a reviewer that finishes without submitting gets one fresh retry (M5 design decision 5)
@@ -54,6 +54,37 @@ class _Usage(TypedDict):
     cost_usd: float
 
 
+def question_path(ctx: StageContext) -> Path:
+    """Where `ask_human` records the agent's question (state directory, outside the repository)."""
+    return ctx.workspace.state_dir / f"question-{ctx.stage}-{ctx.attempt}.json"
+
+
+def read_question(ctx: StageContext) -> AgentQuestion | None:
+    path = question_path(ctx)
+    try:
+        raw = json.loads(path.read_text())
+        question, options = raw["question"], raw.get("options", [])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(question, str) or not question.strip() or not isinstance(options, list):
+        return None
+    return AgentQuestion(question.strip(), tuple(str(o) for o in options))
+
+
+def _asking(handler: StageHandler) -> StageHandler:
+    """A stage whose agent may ask the human: its outcome carries the question (M6 design decision 12)."""
+
+    def handle(ctx: StageContext) -> StageReport | StageOutcome:
+        result = handler(ctx)
+        asked = read_question(ctx)
+        if asked is None:
+            return result
+        report = result.report if isinstance(result, StageOutcome) else result
+        return StageOutcome(replace(report, passed=False, summary=f"needs input: {asked.question}"), question=asked)
+
+    return handle
+
+
 def _usage(result: AgentResult) -> _Usage:
     return {
         "input_tokens": result.usage.input_tokens,
@@ -75,12 +106,18 @@ def _run_agent(
     """Runs the role's agent with the stage policy from the pack. The report is failed unless the agent finished."""
     profile = load_profile(role)
     commands = deps.pack.agent_commands(deps.build_tool(ctx)) if "run_command" in profile.tools else ()
+    question_output = None
+    if "ask_human" in profile.tools:
+        question_output = question_path(ctx)
+        question_output.parent.mkdir(parents=True, exist_ok=True)
+        question_output.unlink(missing_ok=True)  # only a question from this run counts
     profile = profile.bind(
         writable=deps.pack.allowlist(ctx.stage),
         protected=(*plan_protected(ctx.stage), *deps.pack.protected(ctx.stage)),
         commands=commands,
         review_output=str(review_output) if review_output is not None else None,
         criteria_ids=tuple(criteria_ids),
+        question_output=str(question_output) if question_output is not None else None,
     )
     run_id, stage = ctx.job.run_id, ctx.stage
 
@@ -89,6 +126,11 @@ def _run_agent(
 
     runner = deps.runner_factory(ctx, log_prefix or f"{stage}-{ctx.attempt}")
     result = runner.run(profile, prompt, ctx.workspace.root, on_event)
+    asked = read_question(ctx) if question_output is not None else None
+    if asked is not None:  # the agent stopped to ask: no checks run on a half-done stage
+        return result, StageReport(
+            stage=stage, passed=False, summary=f"needs input: {asked.question}", **_usage(result)
+        )
     if result.status != "finished":
         summary = f"agent stopped: {result.status}" + (f": {result.error}" if result.error else "")
         return result, StageReport(stage=stage, passed=False, summary=summary, **_usage(result))
@@ -268,8 +310,8 @@ def _review_stage(deps: AgentStageDeps) -> StageHandler:
 
 def make_agent_handlers(deps: AgentStageDeps) -> dict[Stage, StageHandler]:
     return {
-        Stage.PLAN: _plan_stage(deps),
-        Stage.TESTS: _tests_stage(deps),
-        Stage.IMPLEMENT: _implement_stage(deps),
+        Stage.PLAN: _asking(_plan_stage(deps)),
+        Stage.TESTS: _asking(_tests_stage(deps)),
+        Stage.IMPLEMENT: _asking(_implement_stage(deps)),
         Stage.REVIEW: _review_stage(deps),
     }

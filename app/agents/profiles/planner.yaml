@@ -1,5 +1,5 @@
 role: planner
-version: 1
+version: 2
 prompt: planner.md
-tools: [file_editor, glob, grep]
+tools: [file_editor, glob, grep, ask_human]
 max_iterations: 60

@@ -40,7 +40,7 @@ from app.gates.feedback import render_feedback
 from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.stacks.base import StackPack
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
-from app.worker.human import HumanLoop, RunEnded, render_human_feedback, wait_for_human
+from app.worker.human import HumanLoop, RunEnded, answer_section, render_human_feedback, wait_for_human
 from app.worker.publish import Publisher, PushRejected, pr_text, publish
 from app.workspace.base import Workspace
 
@@ -56,6 +56,7 @@ RETRY_TARGET: Mapping[Stage, Stage] = {
     **{gate: Stage.IMPLEMENT for gate in GATE_STAGES},
 }
 MAX_DIFF_ARTIFACT_CHARS = 2_000_000
+MAX_QUESTIONS_PER_STAGE = 3
 PLAN_EDIT_MESSAGE = "sdlc: plan edited by {actor} (run {run_id})"
 # The re-entry stage a change request suggests (architecture §6); the human may pick another allowed one.
 SUGGESTED_REENTRY: Mapping[RequestKind, Stage] = {
@@ -79,11 +80,21 @@ class StageContext:
 
 
 @dataclass(frozen=True)
+class AgentQuestion:
+    """A question an agent asked through `ask_human` (M6 design decision 12)."""
+
+    question: str
+    options: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class StageOutcome:
-    """A handler's report plus the verdict of its own check; a failed `gate` is retried like a gate failure."""
+    """A handler's report plus the verdict of its own check; a failed `gate` is retried like a gate failure.
+    A `question` makes the pipeline ask the human and re-run the stage with the answer."""
 
     report: StageReport
     gate: GateResult | None = None
+    question: AgentQuestion | None = None
 
 
 StageHandler = Callable[[StageContext], StageReport | StageOutcome]
@@ -318,6 +329,7 @@ class _RunLoop:
         self.publisher = publisher
         self.summaries: dict[Stage, str] = {}
         self.last_feedback: tuple[str, int] | None = None
+        self.questions: Counter[Stage] = Counter()
 
     def run(self) -> RunStatus:
         try:
@@ -339,9 +351,11 @@ class _RunLoop:
                     return end
                 continue
             ctx = self._context(stage)
-            report, gate, _outcome = self._run_stage(stage, ctx)
+            report, gate, outcome = self._run_stage(stage, ctx)
             self.tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
-            if report.passed and report.checkpoint_sha is not None:
+            if outcome is not None and outcome.question is not None:
+                end = self._question(stage, report, outcome.question)
+            elif report.passed and report.checkpoint_sha is not None:
                 end = self._passed(stage, report)
             elif gate is not None and not gate.passed and stage in RETRY_TARGET:
                 end = self._check_failed(stage, ctx, report, gate)
@@ -596,6 +610,31 @@ class _RunLoop:
         if decision.decision is Decision.FIX_BY_HAND and self.publisher is not None:
             return self._manual_fix(stage, reentry, self.publisher)
         raise ValueError(f"unexpected decision {decision.decision.value} for an escalation")
+
+    def _question(self, stage: Stage, report: StageReport, question: AgentQuestion) -> RunStatus | None:
+        """Ask the agent's question; the answer goes into the stage's feedback and the stage runs again. Not a gate
+        failure: no retry counter moves. Without a human loop, or past the cap, the stage fails."""
+        self.questions[stage] += 1
+        report = replace(report, passed=False, checkpoint_sha=None, summary=f"needs input: {question.question}")
+        if self.human is None or self.questions[stage] > MAX_QUESTIONS_PER_STAGE:
+            return self._failed(report)
+        _reset(self.ws, self.checkpoint)
+        self.client.stage_finished(self.run_id, report)
+        request = HumanRequest(
+            kind=RequestKind.QUESTION,
+            stage=stage,
+            summary=question.question[:500],
+            options=(Decision.ANSWER, Decision.ABORT),
+            checkpoint_sha=self.checkpoint,
+            question=question.question,
+            choices=question.options,
+        )
+        decision = wait_for_human(self.client, self.run_id, request, poll_s=self.human.poll_s)
+        section = answer_section(question.question, decision.answer or "")
+        previous = self.feedback.get(stage)
+        self.feedback[stage] = f"{previous}\n{section}" if previous else section
+        self.queue.insert(0, stage)
+        return None
 
     def _checked_reentry(self, kind: RequestKind, decision: HumanDecision, stage: Stage, default: Stage) -> Stage:
         reentry = decision.reentry_stage or default

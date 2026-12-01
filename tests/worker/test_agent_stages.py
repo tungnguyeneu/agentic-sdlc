@@ -354,3 +354,26 @@ def test_implementer_profile_protects_plan(tmp_path: Path) -> None:
     runner = FakeRunner()
     make_agent_handlers(_deps(runner))[Stage.IMPLEMENT](_ctx(tmp_path, Stage.IMPLEMENT))
     assert PLAN_PATH in runner.calls[0][0].protected
+
+
+def test_stage_returns_question(tmp_path: Path) -> None:
+    def ask(workdir: Path) -> None:
+        question = workdir.parent / "state" / "question-plan-1.json"
+        question.parent.mkdir(parents=True, exist_ok=True)
+        question.write_text(json.dumps({"question": "Which port?", "options": ["8080", "9090"]}))
+
+    runner = FakeRunner(script=ask)  # type: ignore[arg-type]
+    ctx = _ctx(tmp_path, Stage.PLAN)
+    stale = ctx.workspace.state_dir / "question-plan-1.json"
+    outcome = make_agent_handlers(_deps(runner))[Stage.PLAN](ctx)
+    assert isinstance(outcome, StageOutcome)
+    assert outcome.question is not None
+    assert (outcome.question.question, outcome.question.options) == ("Which port?", ("8080", "9090"))
+    assert not outcome.report.passed and outcome.report.summary == "needs input: Which port?"
+    assert outcome.report.input_tokens == 100
+    profile = runner.calls[0][0]
+    assert profile.question_output == str(stale)
+    # A file left over from an earlier run is removed before the agent starts.
+    runner2 = FakeRunner(script=_write_plan(VALID))  # type: ignore[arg-type]
+    outcome = make_agent_handlers(_deps(runner2))[Stage.PLAN](ctx)
+    assert isinstance(outcome, StageOutcome) and outcome.question is None and outcome.report.passed

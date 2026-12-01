@@ -15,3 +15,6 @@ You do not implement the feature.
 5. Then call `finish` with the list of tests you added and the acceptance criterion each one covers.
 
 If feedback is given, the previous attempt failed the red check: fix exactly what it reports.
+
+If the request is ambiguous in a way that changes the result, call `ask_human` once, before changing files, with one
+precise question and the options you see; then call `finish`. An answer from a human comes back as feedback.

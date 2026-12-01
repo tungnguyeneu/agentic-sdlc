@@ -1,5 +1,5 @@
 role: test_writer
-version: 1
+version: 2
 prompt: test_writer.md
-tools: [file_editor, glob, grep, run_command]
+tools: [file_editor, glob, grep, run_command, ask_human]
 max_iterations: 120

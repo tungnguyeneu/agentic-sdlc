@@ -49,3 +49,23 @@ def test_submit_review_criteria_mismatch(tmp_path: Path) -> None:
     assert observation.is_error
     assert "missing: AC-2" in observation.text and "unknown: AC-9" in observation.text
     assert not out.exists()
+
+
+def test_ask_human_executor_writes_json(tmp_path: Path) -> None:
+    from app.agents.openhands.tools import AskHumanAction, AskHumanExecutor
+
+    out = tmp_path / "state" / "question.json"
+    executor = AskHumanExecutor(output_path=out)
+    for bad in (
+        AskHumanAction.model_construct(question="  ", options=[]),
+        AskHumanAction.model_construct(question="which?", options=[f"o{i}" for i in range(11)]),
+        AskHumanAction.model_construct(question="which?", options=["x" * 201]),
+        AskHumanAction.model_construct(question="q" * 2001, options=[]),
+    ):
+        observation = executor(bad)
+        assert observation.is_error
+        assert not out.exists()
+    observation = executor(AskHumanAction(question="Which port?", options=["8080", "9090"]))
+    assert not observation.is_error
+    assert observation.text == "question recorded; call finish"
+    assert json.loads(out.read_text()) == {"question": "Which port?", "options": ["8080", "9090"]}

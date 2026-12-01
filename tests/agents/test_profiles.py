@@ -10,7 +10,7 @@ from app.agents.profiles import AgentProfile, load_profile
 def test_load_shipped_profiles() -> None:
     planner = load_profile("planner")
     assert planner.role == "planner"
-    assert planner.tools == ("file_editor", "glob", "grep")
+    assert planner.tools == ("file_editor", "glob", "grep", "ask_human")
     assert "run_command" in load_profile("test_writer").tools
     assert "run_command" in load_profile("implementer").tools
     for role in ("planner", "test_writer", "implementer"):
@@ -55,3 +55,12 @@ def test_read_only_profile_binds_no_writes() -> None:
 def test_read_only_profile_rejects_run_command() -> None:
     with pytest.raises(ValidationError):
         _reviewer(tools=("file_editor", "run_command"))
+
+
+def test_profiles_have_ask_human() -> None:
+    for role in ("planner", "test_writer", "implementer"):
+        assert "ask_human" in load_profile(role).tools, role
+        assert "If the request is ambiguous" in load_profile(role).system_text(), role
+    assert "ask_human" not in load_profile("reviewer").tools
+    bound = load_profile("planner").bind(writable=(), protected=(), commands=(), question_output="/s/q.json")
+    assert bound.question_output == "/s/q.json"

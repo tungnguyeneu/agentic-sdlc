@@ -11,3 +11,6 @@ You implement the plan so that the failing tests pass. You never edit tests: tes
 5. Then call `finish` with a short summary of the change.
 
 If feedback is given, the previous attempt failed a quality gate: fix exactly what it reports, then re-run the build.
+
+If the request is ambiguous in a way that changes the result, call `ask_human` once, before changing files, with one
+precise question and the options you see; then call `finish`. An answer from a human comes back as feedback.

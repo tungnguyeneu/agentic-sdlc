@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROFILES_DIR = Path(__file__).parent / "profiles"
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
-ToolName = Literal["file_editor", "glob", "grep", "run_command", "submit_review"]
+ToolName = Literal["file_editor", "glob", "grep", "run_command", "submit_review", "ask_human"]
 
 
 class AgentProfile(BaseModel):
@@ -31,6 +31,7 @@ class AgentProfile(BaseModel):
     commands: tuple[tuple[str, ...], ...] = ()
     review_output: str | None = None  # submit_review writes here (state directory, outside the repository)
     criteria_ids: tuple[str, ...] = ()  # submit_review requires exactly these acceptance criteria ids
+    question_output: str | None = None  # ask_human writes here (state directory, outside the repository)
 
     @model_validator(mode="after")
     def _read_only_has_no_shell(self) -> "AgentProfile":
@@ -46,6 +47,7 @@ class AgentProfile(BaseModel):
         commands: tuple[tuple[str, ...], ...],
         review_output: str | None = None,
         criteria_ids: tuple[str, ...] = (),
+        question_output: str | None = None,
     ) -> "AgentProfile":
         return self.model_copy(
             update={
@@ -54,6 +56,7 @@ class AgentProfile(BaseModel):
                 "commands": commands,
                 "review_output": review_output,
                 "criteria_ids": criteria_ids,
+                "question_output": question_output,
             }
         )
 

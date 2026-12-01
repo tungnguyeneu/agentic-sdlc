@@ -2,12 +2,14 @@
 
 The SDK's file editor, glob and grep tools keep their behaviour; their executor is wrapped so a denied action never
 reaches it. `run_command` is our own: argv only, no shell, allowlisted prefixes, the scrubbed build environment.
+`ask_human` records one question for a person (the pipeline asks it and re-runs the stage with the answer).
 `submit_review` is the reviewer's only output: its action is the review schema, so the SDK validates the arguments,
 and the executor checks the criteria ids against the plan before writing the review outside the repository.
 Tools are registered once, at import; each conversation passes its policy as JSON-serialisable tool params.
 """
 
 import itertools
+import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -36,7 +38,11 @@ REGISTRY_NAMES = {
     "grep": "sdlc_grep",
     "run_command": "sdlc_run_command",
     "submit_review": "sdlc_submit_review",
+    "ask_human": "sdlc_ask_human",
 }
+MAX_QUESTION_CHARS = 2000
+MAX_QUESTION_OPTIONS = 10
+MAX_OPTION_CHARS = 200
 
 
 def _seconds(value: float) -> str:
@@ -326,11 +332,65 @@ class SubmitReviewTool(ToolDefinition[SubmitReviewAction, SubmitReviewObservatio
         ]
 
 
+class AskHumanAction(Action):
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS, description="One precise question.")
+    options: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_QUESTION_OPTIONS,
+        description="The answers you see (short), if any; the human may also answer freely.",
+    )
+
+
+class AskHumanObservation(Observation):
+    pass
+
+
+ASK_HUMAN_DESCRIPTION = """Ask a human one question when the request is ambiguous in a way that changes the result.
+Call it at most once, before changing files, then call finish: the stage runs again with the answer as feedback."""
+
+
+class AskHumanExecutor(ToolExecutor[AskHumanAction, AskHumanObservation]):
+    def __init__(self, *, output_path: Path) -> None:
+        self._output_path = output_path
+
+    def __call__(self, action: AskHumanAction, conversation: "LocalConversation | None" = None) -> AskHumanObservation:
+        question = (action.question or "").strip()
+        options = [str(o).strip() for o in (action.options or [])]
+        problem = None
+        if not question or len(question) > MAX_QUESTION_CHARS:
+            problem = f"the question must have 1 to {MAX_QUESTION_CHARS} characters"
+        elif len(options) > MAX_QUESTION_OPTIONS:
+            problem = f"at most {MAX_QUESTION_OPTIONS} options"
+        elif any(not o or len(o) > MAX_OPTION_CHARS for o in options):
+            problem = f"each option must have 1 to {MAX_OPTION_CHARS} characters"
+        if problem is not None:
+            return AskHumanObservation.from_text(f"invalid question: {problem}", is_error=True)
+        self._output_path.parent.mkdir(parents=True, exist_ok=True)
+        self._output_path.write_text(json.dumps({"question": question, "options": options}))
+        return AskHumanObservation.from_text("question recorded; call finish")
+
+
+class AskHumanTool(ToolDefinition[AskHumanAction, AskHumanObservation]):
+    @classmethod
+    def create(cls, conv_state: "ConversationState", *, output_path: str = "") -> Sequence[Self]:
+        if not output_path:
+            raise ValueError("ask_human needs an output path")
+        return [
+            cls(
+                action_type=AskHumanAction,
+                observation_type=AskHumanObservation,
+                description=ASK_HUMAN_DESCRIPTION,
+                executor=AskHumanExecutor(output_path=Path(output_path)),
+            )
+        ]
+
+
 register_tool(REGISTRY_NAMES["file_editor"], SdlcFileEditorTool)
 register_tool(REGISTRY_NAMES["glob"], SdlcGlobTool)
 register_tool(REGISTRY_NAMES["grep"], SdlcGrepTool)
 register_tool(REGISTRY_NAMES["run_command"], RunCommandTool)
 register_tool(REGISTRY_NAMES["submit_review"], SubmitReviewTool)
+register_tool(REGISTRY_NAMES["ask_human"], AskHumanTool)
 
 
 def tool_specs(
@@ -345,6 +405,7 @@ def tool_specs(
     log_prefix: str,
     review_output: Path | None = None,
     criteria_ids: Sequence[str] = (),
+    question_output: Path | None = None,
 ) -> list[Tool]:
     """Profile tool names to SDK tool specs, each carrying the stage's policy."""
     params: dict[str, dict[str, Any]] = {
@@ -359,10 +420,13 @@ def tool_specs(
             "log_prefix": log_prefix,
         },
         "submit_review": {"output_path": str(review_output or ""), "criteria_ids": list(criteria_ids)},
+        "ask_human": {"output_path": str(question_output or "")},
     }
     unknown = [t for t in tools if t not in REGISTRY_NAMES]
     if unknown:
         raise ValueError(f"unknown agent tools: {unknown}")
     if "submit_review" in tools and review_output is None:
         raise ValueError("submit_review needs review_output")
+    if "ask_human" in tools and question_output is None:
+        raise ValueError("ask_human needs question_output")
     return [Tool(name=REGISTRY_NAMES[t], params=params[t]) for t in tools]
