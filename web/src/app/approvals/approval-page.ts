@@ -7,6 +7,7 @@ import { ApiService, apiError } from '../api/api.service';
 import { ApprovalOut, InlineCommentIn } from '../api/models';
 import { ArtifactViewer } from '../shared/artifact-viewer';
 import { DecisionFormComponent } from './decision-form';
+import { PlanReviewComponent } from './plan-review';
 
 export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
   plan: 'Plan approval',
@@ -19,7 +20,7 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
 
 @Component({
   selector: 'sdlc-approval-page',
-  imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent],
+  imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent, PlanReviewComponent],
   template: `
     @if (approval(); as a) {
       <header>
@@ -35,6 +36,11 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
         </div>
         <pre class="text summary">{{ a.summary }}</pre>
       </header>
+
+      @if (a.kind === 'plan' && planText() !== null) {
+        <sdlc-plan-review [approval]="a" [planText]="planText()!" [previousText]="previousText()"
+                          (comments)="comments.set($event)" (editedPlan)="submitEdit($event)" />
+      }
 
       @for (name of feedbackArtifacts(); track name.name) {
         <h3>{{ name.name }}</h3>
@@ -71,6 +77,8 @@ export class ApprovalPage implements OnInit {
   readonly approval = signal<ApprovalOut | null>(null);
   readonly comments = signal<InlineCommentIn[]>([]);
   readonly error = signal('');
+  readonly planText = signal<string | null>(null);
+  readonly previousText = signal<string | undefined>(undefined);
   readonly kindLabels = KIND_LABELS;
   readonly form = viewChild(DecisionFormComponent);
   readonly feedbackArtifacts = computed(() =>
@@ -83,9 +91,37 @@ export class ApprovalPage implements OnInit {
 
   load(): void {
     this.api.approval(Number(this.id())).subscribe({
-      next: (a) => this.approval.set(a),
+      next: (a) => {
+        this.approval.set(a);
+        this.loadPlan(a);
+      },
       error: (e: unknown) => this.error.set(apiError(e)),
     });
+  }
+
+  submitEdit(plan: Record<string, unknown>): void {
+    const form = this.form();
+    if (form) {
+      form.planToSend.set(plan);
+      form.submit('edit');
+    }
+  }
+
+  private loadPlan(a: ApprovalOut): void {
+    const ref = a.kind === 'plan' ? a.artifacts.find((x) => x.name === 'plan.json') : undefined;
+    if (!ref) {
+      return;
+    }
+    this.api.artifactText(a.run_id, ref.name, ref.version).subscribe({
+      next: (t) => this.planText.set(t),
+      error: (e: unknown) => this.error.set(apiError(e)),
+    });
+    if (ref.version > 1) {
+      this.api.artifactText(a.run_id, ref.name, ref.version - 1).subscribe({
+        next: (t) => this.previousText.set(t),
+        error: () => undefined,
+      });
+    }
   }
 
   onDecided(result: ApprovalOut): void {
