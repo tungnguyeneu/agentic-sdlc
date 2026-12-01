@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.approvals import ApprovalService
 from app.core.clock import utcnow
 from app.core.queue import claim_next_run, recover_on_startup, recover_stale
 from app.db.session import session_scope
@@ -35,7 +36,12 @@ class Dispatcher:
         self._thread: threading.Thread | None = None
 
     def tick(self) -> int | None:
-        """Interrupt stale runs, then claim and launch one run if the launcher has capacity."""
+        """Park runs whose human request expired, interrupt stale runs, then claim and launch one run if the launcher
+        has capacity."""
+        with session_scope(self._factory) as s:
+            expired = ApprovalService(s, clock=self._clock).expire_due(self._clock())
+        if expired:
+            logger.warning("approval requests expired, runs parked: %s", expired)
         with session_scope(self._factory) as s:
             stale = recover_stale(s, now=self._clock(), stale_after=self._stale_after)
         if stale:

@@ -65,3 +65,24 @@ def test_start_recovers_then_dispatches(session_factory: sessionmaker[Session]) 
         dispatcher.stop()
     assert launcher.launched == [queued]
     assert load(session_factory, orphan).status == RunStatus.INTERRUPTED
+
+
+def test_dispatcher_tick_expires(session_factory: sessionmaker[Session]) -> None:
+    from datetime import timedelta
+
+    from app.core.approvals import ApprovalService
+    from app.core.clock import utcnow
+    from app.core.human import Decision, HumanRequest, RequestKind
+    from app.core.states import Stage
+    from app.db.session import session_scope
+
+    rid = claimed_run(session_factory)
+    with session_scope(session_factory) as s:
+        request = HumanRequest(RequestKind.PLAN, Stage.PLAN, "plan", (Decision.APPROVE,))
+        ApprovalService(s).create(rid, request, expires_in=timedelta(hours=1))
+    later = utcnow() + timedelta(hours=2)
+    dispatcher = Dispatcher(
+        session_factory, FakeLauncher(capacity=False), interval_s=0.01, heartbeat_timeout_s=10**9, clock=lambda: later
+    )
+    dispatcher.tick()
+    assert load(session_factory, rid).status == RunStatus.PARKED

@@ -172,6 +172,14 @@ class RunService:
         self.session.flush()
         return result
 
+    def record_pr(self, run_id: int, *, number: int, url: str, actor: str) -> None:
+        """The PR for the run's branch is open: remember it on the work item and move the run to PR_OPEN."""
+        work_item = self.get_run(run_id).job.work_item
+        work_item.pr_id = str(number)
+        work_item.pr_url = url
+        self.transition(run_id, RunStatus.PR_OPEN, actor=actor)
+        self._audit(actor, "pr.opened", f"run:{run_id}", {"run_id": run_id, "number": number, "url": url})
+
     def heartbeat(self, run_id: int) -> None:
         self.get_run(run_id).heartbeat_at = self.clock()
         self.session.flush()
