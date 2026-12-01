@@ -22,6 +22,7 @@ class RetryCaps(BaseModel):
     review: int = Field(3, ge=0)
     sonar: int = Field(3, ge=0)
     global_: int = Field(6, ge=0, alias="global")
+    change_rounds: int = Field(3, ge=0)  # human change requests per approval kind (architecture §6)
 
 
 class CoverageConfig(BaseModel):
@@ -55,6 +56,7 @@ class OptionalGates(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     triage: bool = False  # classify failed build gates with an LLM call (architecture §3)
+    approve_tests: bool = False  # ask a human to approve the tests whatever the autonomy level
 
 
 def default_project_key(repository_url: str) -> str:

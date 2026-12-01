@@ -146,3 +146,26 @@ def test_default_worker_fn_wires_review_and_sonar_skip(tmp_path: Path) -> None:
     )
     assert isinstance(on, functools.partial)
     assert Stage.REVIEW in on.keywords["handlers"] and on.keywords["triage"] is not None
+
+
+def test_put_artifact_versions(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    assert client.put_artifact(rid, "plan.json", b"{}") == 1
+    assert client.put_artifact(rid, "plan.json", b'{"v": 2}') == 2
+    assert client.put_artifact(rid, "other.md", b"x") == 1
+    v1 = tmp_path / "artifacts" / str(rid) / "plan.json"
+    v2 = tmp_path / "artifacts" / str(rid) / "v2" / "plan.json"
+    assert (v1.read_bytes(), v2.read_bytes()) == (b"{}", b'{"v": 2}')
+    with session_scope(session_factory) as s:
+        rows = s.query(Artifact).filter_by(run_id=rid, name="plan.json").order_by(Artifact.version).all()
+        assert [(r.version, r.storage_ref) for r in rows] == [(1, str(v1)), (2, str(v2))]
+
+
+def test_get_job_carries_autonomy(session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    assert client.get_job(rid).autonomy == "supervised"
+    with session_scope(session_factory) as s:
+        RunService(s).get_run(rid).job.work_item.repository.autonomy_level = "autonomous"
+    assert client.get_job(rid).autonomy == "autonomous"

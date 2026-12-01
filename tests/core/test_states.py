@@ -58,3 +58,7 @@ def test_pipeline_order() -> None:
 
 def test_utcnow_is_aware() -> None:
     assert utcnow().tzinfo is not None
+
+
+def test_escalated_can_park() -> None:
+    check_transition(RunStatus.ESCALATED, RunStatus.PARKED)

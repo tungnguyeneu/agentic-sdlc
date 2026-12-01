@@ -5,6 +5,7 @@ import logging
 import re
 from pathlib import Path
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
@@ -42,6 +43,7 @@ class InProcessControlPlaneClient:
                 config=dict(work_item.repository.config),
                 stack=work_item.repository.stack,
                 build_tool=work_item.repository.build_tool,
+                autonomy=work_item.repository.autonomy_level,
             )
 
     def stage_started(self, run_id: int, stage: Stage) -> None:
@@ -69,24 +71,31 @@ class InProcessControlPlaneClient:
         with session_scope(self._factory) as s:
             RunService(s).heartbeat(run_id)
 
-    def put_artifact(self, run_id: int, name: str, content: bytes) -> None:
-        """Writes `<artifact_dir>/<run_id>/<name>` (never inside the repository) and records it."""
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
+        """Writes `<artifact_dir>/<run_id>/<name>` for version 1 and `<run_id>/v<N>/<name>` after that (never inside
+        the repository), records it and returns the version."""
         if not ARTIFACT_NAME.match(name) or name.startswith("."):
             raise ValueError(f"invalid artifact name: {name!r}")
-        path = self._artifact_dir / str(run_id) / name
         with session_scope(self._factory) as s:
             RunService(s).get_run(run_id)
+            latest = s.scalar(
+                select(func.max(Artifact.version)).where(Artifact.run_id == run_id, Artifact.name == name)
+            )
+            version = (latest or 0) + 1
+            run_dir = self._artifact_dir / str(run_id)
+            path = run_dir / name if version == 1 else run_dir / f"v{version}" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
             s.add(
                 Artifact(
                     run_id=run_id,
                     name=name,
-                    version=1,
+                    version=version,
                     storage_ref=str(path),
                     sha256=hashlib.sha256(content).hexdigest(),
                 )
             )
+            return version
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         if status not in FINAL_STATUSES:

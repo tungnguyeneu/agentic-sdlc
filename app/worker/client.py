@@ -23,6 +23,7 @@ class JobSpec:
     config: Mapping[str, Any]
     stack: str = "java"
     build_tool: str | None = None
+    autonomy: str = "supervised"  # repository.autonomy_level: which approvals the run asks for
 
 
 @dataclass(frozen=True)
@@ -47,8 +48,8 @@ class ControlPlaneClient(Protocol):
 
     def heartbeat(self, run_id: int) -> None: ...
 
-    def put_artifact(self, run_id: int, name: str, content: bytes) -> None:
-        """Store a run artifact (e.g. `feedback-1.md`) outside the repository."""
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
+        """Store a run artifact (e.g. `feedback-1.md`) outside the repository; returns its version (1, 2, ...)."""
         ...
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:

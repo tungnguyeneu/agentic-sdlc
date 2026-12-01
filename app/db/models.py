@@ -36,6 +36,7 @@ class WorkItem(Base):
     base_branch: Mapped[str] = mapped_column(String(255))
     branch: Mapped[str | None] = mapped_column(String(255))
     pr_id: Mapped[str | None] = mapped_column(String(64))
+    pr_url: Mapped[str | None] = mapped_column(String(1000))
     status: Mapped[str] = mapped_column(String(32), default="open")
     created_at: Mapped[datetime] = _ts()
 
@@ -118,6 +119,31 @@ class Artifact(Base):
     storage_ref: Mapped[str] = mapped_column(String(1000))
     sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = _ts()
+
+
+class ApprovalRequest(Base):
+    """A human wait (architecture §6): approval, question, escalation or manual fix. See app/core/human.py."""
+
+    __tablename__ = "approval_request"
+    __table_args__ = (
+        Index("ix_approval_request_status_expires_at", "status", "expires_at"),
+        Index("ix_approval_request_run_id", "run_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id"))
+    stage: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(100))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision: Mapped[str | None] = mapped_column(String(32))
+    comment: Mapped[str | None] = mapped_column(Text)
+    reentry_stage: Mapped[str | None] = mapped_column(String(32))
+    decision_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class AuditEvent(Base):

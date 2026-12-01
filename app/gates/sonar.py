@@ -166,7 +166,7 @@ def run_sonar_gate(
     task_timeout_s: float,
     lock_path: Path,
     lock_timeout_s: float,
-    on_hotspots: Callable[[str], None],
+    on_hotspots: Callable[[str], object],
     on_warning: Callable[[str], None],
 ) -> GateResult:
     """Scan, wait for the server's analysis, read open issues and judge those on the run's changed lines.

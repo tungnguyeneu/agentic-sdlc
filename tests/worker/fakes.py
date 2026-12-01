@@ -47,8 +47,9 @@ class RecordingClient:
     def heartbeat(self, run_id: int) -> None:
         self.calls.append(("heartbeat", (run_id,)))
 
-    def put_artifact(self, run_id: int, name: str, content: bytes) -> None:
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
         self.calls.append(("put_artifact", (run_id, name, content)))
+        return sum(1 for c in self.calls if c[0] == "put_artifact" and c[1][1] == name)
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         self.calls.append(("finish_run", (run_id, status, error)))

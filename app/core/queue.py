@@ -73,9 +73,9 @@ def _start(session: Session, run_id: int, clock: Callable[[], datetime]) -> Run:
     return run
 
 
-# Active runs a worker may still be running. ESCALATED is active (it holds its work item) but its worker has ended:
-# it waits for a human, so the recovery sweeps leave it alone.
-_RECOVERABLE = sorted(ACTIVE - {RunStatus.ESCALATED})
+# Active runs have a live worker, also while they wait for a human (ESCALATED included since M6: the worker waits in
+# wait_for_human()). A restart or a lost heartbeat interrupts them.
+_RECOVERABLE = sorted(ACTIVE)
 
 
 def recover_on_startup(session: Session) -> list[int]:

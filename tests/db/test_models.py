@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.clock import utcnow
 from app.db.base import Base
 from app.db.models import (
+    ApprovalRequest,
     Artifact,
     AuditEvent,
     GateResult,
@@ -58,6 +59,42 @@ def test_create_full_chain(session_factory: sessionmaker[Session]) -> None:
         assert loaded.job.work_item.repository.config == {}
         assert [r.stage for r in loaded.stage_results] == ["build"]
         assert loaded.created_at is not None
+
+
+def test_approval_request_roundtrip(session_factory: sessionmaker[Session]) -> None:
+    now = utcnow()
+    with session_scope(session_factory) as s:
+        repo = Repository(name="sample", url="file:///repos/sample.git")
+        wi = WorkItem(repository=repo, base_branch="main", pr_url="http://localhost:3000/sdlc/x/pulls/1")
+        run = Run(
+            job=Job(work_item=wi, kind="initial", request_text="x", entry_stage="plan", status="QUEUED"),
+            status="RUNNING",
+        )
+        s.add_all([repo, wi, run])
+        s.flush()
+        payload = {"summary": "plan v1", "options": ["approve", "reject"], "artifacts": [["plan.json", 1]]}
+        s.add(
+            ApprovalRequest(
+                run_id=run.id,
+                stage="plan",
+                kind="plan",
+                status="pending",
+                payload=payload,
+                requested_at=now,
+                expires_at=now,
+            )
+        )
+        run_id = run.id
+    with session_scope(session_factory) as s:
+        req = s.query(ApprovalRequest).filter_by(run_id=run_id).one()
+        assert (req.kind, req.status, req.payload["artifacts"], req.decision, req.decision_data) == (
+            "plan",
+            "pending",
+            [["plan.json", 1]],
+            None,
+            None,
+        )
+        assert s.query(WorkItem).one().pr_url == "http://localhost:3000/sdlc/x/pulls/1"
 
 
 def test_repository_url_unique(session_factory: sessionmaker[Session]) -> None:
