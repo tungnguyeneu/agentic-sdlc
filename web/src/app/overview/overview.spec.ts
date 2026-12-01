@@ -100,7 +100,7 @@ async function render(data: { approvals: ApprovalOut[]; runs: RunOut[]; repos: R
   return fixture.nativeElement as HTMLElement;
 }
 
-const full = () => render({ approvals: [approval({}), approval({ id: 15, run_id: 99, kind: 'question' })], runs: RUNS, repos: [repo] });
+const full = () => render({ approvals: [approval({}), approval({ id: 15, run_id: 99, kind: 'question', requested_at: new Date(Date.now() - 6 * 60_000).toISOString() })], runs: RUNS, repos: [repo] });
 
 describe('Overview', () => {
   it('lists what needs you, with run context and the action', async () => {
