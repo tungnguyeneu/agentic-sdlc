@@ -20,6 +20,11 @@ from app.db.session import session_scope
 router = APIRouter(prefix="/api/runs", tags=["events"])
 RunId = Annotated[int, Path(ge=1, le=MAX_ID)]
 BATCH = 500
+MAX_LOG_ID = 2**63 - 1
+# A stream ends after this long and the browser reconnects (Last-Event-ID): uvicorn waits for open connections
+# before it shuts down or reloads, so no stream may stay open for long.
+MAX_STREAM_S = 30.0
+RETRY_MS = 1000
 ENDED = frozenset({*TERMINAL, RunStatus.PARKED})
 
 
@@ -47,11 +52,20 @@ def _message(event: str, data: dict[str, Any], event_id: int | None = None) -> s
 
 
 def run_event_stream(
-    factory: sessionmaker[Session], run_id: int, *, after: int, poll_s: float = 0.5, keepalive_s: float = 15
+    factory: sessionmaker[Session],
+    run_id: int,
+    *,
+    after: int,
+    poll_s: float = 0.5,
+    keepalive_s: float = 15,
+    max_s: float = MAX_STREAM_S,
 ) -> Iterator[str]:
     """Log lines after `after`, and the run's state whenever it changes, until the run has ended (or is parked)
-    and every line is sent. A fresh session per poll: the stream never holds a transaction open."""
-    last_id = after
+    and every line is sent, or `max_s` has passed (the browser then reconnects). A fresh session per poll: the
+    stream never holds a transaction open."""
+    yield f"retry: {RETRY_MS}\n\n"
+    deadline = time.monotonic() + max_s
+    last_id = min(after, MAX_LOG_ID)
     last_state: dict[str, Any] | None = None
     last_sent = time.monotonic()
     while True:
@@ -75,7 +89,7 @@ def run_event_stream(
             last_sent = time.monotonic()
         if len(lines) == BATCH:
             continue  # more lines are waiting: no sleep
-        if RunStatus(state["status"]) in ENDED:
+        if RunStatus(state["status"]) in ENDED or time.monotonic() >= deadline:
             return
         if time.monotonic() - last_sent >= keepalive_s:
             yield ": keep-alive\n\n"
@@ -110,7 +124,7 @@ def run_events(
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
     _run_exists(session, run_id)
-    after = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
+    after = min(int(last_event_id), MAX_LOG_ID) if last_event_id and last_event_id.isdigit() else 0
     stream = run_event_stream(request.app.state.session_factory, run_id, after=after)
     return StreamingResponse(
         stream, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}

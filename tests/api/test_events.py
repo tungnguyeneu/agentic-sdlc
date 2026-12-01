@@ -26,7 +26,7 @@ def _log(factory: sessionmaker[Session], rid: int, *texts: str) -> None:
 def _messages(chunks: list[str]) -> list[dict[str, str]]:
     out = []
     for chunk in chunks:
-        if chunk.startswith(":"):
+        if chunk.startswith(":") or chunk.startswith("retry:"):
             continue
         fields = dict(line.split(": ", 1) for line in chunk.strip().splitlines())
         out.append(fields)
@@ -121,3 +121,23 @@ def test_events_keepalive(session_factory: sessionmaker[Session]) -> None:
     threading.Thread(target=finish).start()
     chunks = list(run_event_stream(session_factory, rid, after=0, poll_s=0.02, keepalive_s=0.1))
     assert any(c.startswith(": keep-alive") for c in chunks)
+
+
+def test_events_stream_ends_after_max_duration(session_factory: sessionmaker[Session]) -> None:
+    """A stream never stays open for long (uvicorn waits for open connections before shutting down); the browser
+    reconnects with Last-Event-ID, sooner than its 3 s default thanks to `retry:`."""
+    rid = claimed_run(session_factory)  # RUNNING: never ends by itself
+    started = time.monotonic()
+    chunks = list(run_event_stream(session_factory, rid, after=0, poll_s=0.02, max_s=0.2))
+    assert time.monotonic() - started < 2
+    assert chunks[0] == "retry: 1000\n\n"
+
+
+def test_events_huge_last_event_id(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    _log(session_factory, rid, "one")
+    with session_scope(session_factory) as s:
+        RunService(s).transition(rid, RunStatus.DONE, actor="worker")
+    with client.stream("GET", f"/api/runs/{rid}/events", headers={"Last-Event-ID": "9" * 30}) as response:
+        body = response.read().decode()
+    assert "event: run" in body  # no OverflowError: an id past any log line means "nothing new"
