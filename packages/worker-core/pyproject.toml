@@ -1,0 +1,24 @@
+[project]
+name = "sdlc-worker"
+version = "0.1.0"
+description = "The agentic-sdlc worker: runs one run's pipeline against the control plane over the contract."
+requires-python = ">=3.12"
+dependencies = [
+    "sdlc-contract",
+    "httpx",
+    "defusedxml>=0.7.1",
+    "openhands-sdk==1.65.0",
+    "openhands-tools==1.65.0",
+    "pyyaml>=6.0.4",
+    "pydantic-settings",
+]
+
+[tool.uv.sources]
+sdlc-contract = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "sdlc_worker"

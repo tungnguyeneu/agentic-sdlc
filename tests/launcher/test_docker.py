@@ -103,7 +103,7 @@ def test_docker_run_argv_hardening(session_factory: sessionmaker[Session], tmp_p
         "agentic-sdlc-worker-java:dev",
         "python",
         "-m",
-        "app.worker.container",
+        "sdlc_worker.container",
         "--run-id",
         str(rid),
     ]

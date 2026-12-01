@@ -1,8 +1,9 @@
 import ast
 from pathlib import Path
 
-APP = Path(__file__).resolve().parents[1] / "app"
-WORKER_SIDE = (APP / "worker", APP / "workspace", APP / "gates", APP / "stacks", APP / "agents")
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app"
+WORKER_SIDE = (ROOT / "packages" / "worker-core" / "src", ROOT / "packages" / "worker-java" / "src")
 FORBIDDEN = (
     "sqlalchemy",
     "app.db",
@@ -27,7 +28,7 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_worker_does_not_import_db_code() -> None:
-    files = [p for d in WORKER_SIDE for p in d.rglob("*.py") if p != APP / "worker" / "main.py"]
+    files = [p for d in WORKER_SIDE for p in d.rglob("*.py")]
     assert files
     bad = {
         f"{p.name}: {name}"

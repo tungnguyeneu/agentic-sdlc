@@ -22,7 +22,7 @@ from app.core.runs import RunService
 from app.core.settings import Settings
 from app.db.session import session_scope
 from app.launcher.inprocess import fail_if_not_terminal
-from app.stacks.registry import get_pack
+from sdlc_worker.stacks.registry import get_pack
 
 logger = logging.getLogger(__name__)
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -57,7 +57,7 @@ def container_name(run_id: int) -> str:
 
 
 def repo_key(repository_url: str) -> str:
-    """The per-repository cache key: the same as `repo_cache_dir` (app/worker/workspaces.py)."""
+    """The per-repository cache key: the same as `repo_cache_dir` (sdlc_worker/workspaces.py)."""
     return hashlib.sha256(repository_url.encode()).hexdigest()[:16]
 
 
@@ -127,7 +127,7 @@ def docker_run_argv(
             env[variable] = f"/run/secrets/{mount}"
     for key, value in env.items():
         argv += ["-e", f"{key}={value}"]
-    return [*argv, image, "python", "-m", "app.worker.container", "--run-id", str(run_id)]
+    return [*argv, image, "python", "-m", "sdlc_worker.container", "--run-id", str(run_id)]
 
 
 def _write_private(path: Path, value: str) -> None:

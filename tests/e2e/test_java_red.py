@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from app.stacks.java import JavaPack
-from app.worker.gating import make_red_gate
-from app.worker.pipeline import StageContext
-from app.worker.workspaces import local_workspace_factory, repo_cache_dir
 from sdlc_contract.states import Stage
+from sdlc_worker.gating import make_red_gate
+from sdlc_worker.pipeline import StageContext
+from sdlc_worker.workspaces import local_workspace_factory, repo_cache_dir
+from sdlc_worker_java.pack import JavaPack
 from tests.e2e.test_java_gates import SAMPLE, _java_home
-from tests.worker.fakes import RecordingClient
-from tests.workspace.gitrepo import make_remote_from_dir
+from tests.worker_core.worker.fakes import RecordingClient
+from tests.worker_core.workspace.gitrepo import make_remote_from_dir
 
 pytestmark = pytest.mark.java
 

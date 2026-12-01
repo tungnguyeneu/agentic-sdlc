@@ -15,7 +15,7 @@ from app.scm.base import PullRequest
 from sdlc_contract.client import ControlPlaneClient
 from sdlc_contract.states import InvalidTransition, RunStatus
 from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
-from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
+from tests.worker_core.workspace.gitrepo import SAMPLE_FILES, make_remote
 
 
 def test_inline_run_reaches_done(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
@@ -168,7 +168,7 @@ def test_default_worker_fn_wires_review_and_sonar_skip(tmp_path: Path) -> None:
 
     from app.core.settings import Settings
     from sdlc_contract.states import Stage
-    from tests.worker.test_agent_stages import _ctx
+    from tests.worker_core.worker.test_agent_stages import _ctx
 
     off = default_worker_fn(Settings(_env_file=None, llm_model=None, sonar_url=None, work_dir=tmp_path))
     assert isinstance(off, functools.partial)

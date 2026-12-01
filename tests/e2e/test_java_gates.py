@@ -11,15 +11,15 @@ from pathlib import Path
 import pytest
 
 from app.core.settings import Settings
-from app.stacks.registry import get_pack
-from app.worker.gating import make_gate_runner
-from app.worker.pipeline import StageContext, run_worker
-from app.worker.workspaces import local_workspace_factory, repo_cache_dir
 from sdlc_contract.client import StageReport
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_worker.gating import make_gate_runner
+from sdlc_worker.pipeline import StageContext, run_worker
+from sdlc_worker.stacks.registry import get_pack
+from sdlc_worker.workspaces import local_workspace_factory, repo_cache_dir
 from tests.conftest import REPO_ROOT
-from tests.worker.fakes import RecordingClient
-from tests.workspace.gitrepo import make_remote_from_dir
+from tests.worker_core.worker.fakes import RecordingClient
+from tests.worker_core.workspace.gitrepo import make_remote_from_dir
 
 pytestmark = pytest.mark.java
 

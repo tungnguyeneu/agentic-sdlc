@@ -1,0 +1,17 @@
+[project]
+name = "sdlc-worker-java"
+version = "0.1.0"
+description = "The Java / Spring Boot stack pack for the agentic-sdlc worker."
+requires-python = ">=3.12"
+dependencies = ["sdlc-worker", "sdlc-contract"]
+
+[project.entry-points."agentic_sdlc.stacks"]
+java = "sdlc_worker_java:JavaPack"
+
+[tool.uv.sources]
+sdlc-worker = { workspace = true }
+sdlc-contract = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"

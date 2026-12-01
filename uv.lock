@@ -12,6 +12,8 @@ resolution-markers = [
 members = [
     "agentic-sdlc",
     "sdlc-contract",
+    "sdlc-worker",
+    "sdlc-worker-java",
 ]
 
 [[package]]
@@ -43,6 +45,8 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "sdlc-contract" },
+    { name = "sdlc-worker" },
+    { name = "sdlc-worker-java" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -70,6 +74,8 @@ requires-dist = [
     { name = "pydantic-settings" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "sdlc-contract", editable = "packages/contract" },
+    { name = "sdlc-worker", editable = "packages/worker-core" },
+    { name = "sdlc-worker-java", editable = "packages/worker-java" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -7331,6 +7337,46 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic" }]
+
+[[package]]
+name = "sdlc-worker"
+version = "0.1.0"
+source = { editable = "packages/worker-core" }
+dependencies = [
+    { name = "defusedxml" },
+    { name = "httpx" },
+    { name = "openhands-sdk" },
+    { name = "openhands-tools" },
+    { name = "pydantic-settings" },
+    { name = "pyyaml" },
+    { name = "sdlc-contract" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "httpx" },
+    { name = "openhands-sdk", specifier = "==1.65.0" },
+    { name = "openhands-tools", specifier = "==1.65.0" },
+    { name = "pydantic-settings" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "sdlc-contract", editable = "packages/contract" },
+]
+
+[[package]]
+name = "sdlc-worker-java"
+version = "0.1.0"
+source = { editable = "packages/worker-java" }
+dependencies = [
+    { name = "sdlc-contract" },
+    { name = "sdlc-worker" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "sdlc-contract", editable = "packages/contract" },
+    { name = "sdlc-worker", editable = "packages/worker-core" },
+]
 
 [[package]]
 name = "six"

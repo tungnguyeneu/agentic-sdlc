@@ -13,14 +13,14 @@ from pathlib import Path
 import pytest
 
 from app.core.settings import Settings
-from app.gates.plan import PLAN_PATH
 from app.launcher.inprocess import default_worker_fn
-from app.worker.workspaces import repo_cache_dir
 from sdlc_contract.plan import PlanDoc
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_worker.gates.plan import PLAN_PATH
+from sdlc_worker.workspaces import repo_cache_dir
 from tests.e2e.test_java_gates import SAMPLE, _java_home
-from tests.worker.fakes import RecordingClient
-from tests.workspace.gitrepo import make_remote_from_dir
+from tests.worker_core.worker.fakes import RecordingClient
+from tests.worker_core.workspace.gitrepo import make_remote_from_dir
 
 pytestmark = [pytest.mark.llm, pytest.mark.java, pytest.mark.sonar]
 

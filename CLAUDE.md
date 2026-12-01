@@ -15,7 +15,7 @@ Read before any work:
 - Python 3.12+, `uv`, FastAPI, SQLAlchemy 2 + Alembic, Postgres (SQLite only in unit tests), pydantic v2,
   pydantic-settings, httpx, structlog, defusedxml, pytest, ruff, mypy.
 - Agent engine: OpenHands Software Agent SDK (`openhands-sdk`, `openhands-tools`, MIT), used as a library inside the
-  worker, with `LocalWorkspace`, always behind `app/agents/base.py::AgentRunner`. The Claude Agent SDK is not allowed.
+  worker, with `LocalWorkspace`, always behind `sdlc_worker/agents/base.py::AgentRunner`. The Claude Agent SDK is not allowed.
 - LLM: any provider the OpenHands SDK supports, configured only through settings (model name, base URL, key).
 - Frontend: Angular 22, PrimeNG (Aura theme), standalone components, signals + RxJS, Angular CLI, Monaco diff
   editor for diffs (loaded with `ngx-monaco-editor-v2`), Vitest unit tests, Playwright UI tests — in `web/`.

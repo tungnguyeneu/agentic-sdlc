@@ -161,8 +161,8 @@ def create_admin() -> None:
 def push_env(state: Path) -> dict[str, str]:
     """Git's environment for the sample push: no user or system git config (a credential helper there would store
     the password askpass hands over), HOME in a throwaway directory, the admin password read from its file."""
-    from app.workspace.askpass import write_askpass
-    from app.workspace.gitcmd import git_env
+    from sdlc_worker.workspace.askpass import write_askpass
+    from sdlc_worker.workspace.gitcmd import git_env
 
     return git_env(
         state,

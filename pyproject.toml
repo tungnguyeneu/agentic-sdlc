@@ -18,6 +18,8 @@ dependencies = [
     "openhands-tools==1.65.0",
     "pyyaml>=6.0.4",
     "sdlc-contract",
+    "sdlc-worker",
+    "sdlc-worker-java",
 ]
 
 [dependency-groups]
@@ -38,6 +40,8 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 sdlc-contract = { workspace = true }
+sdlc-worker = { workspace = true }
+sdlc-worker-java = { workspace = true }
 
 [tool.ruff]
 line-length = 120
@@ -53,7 +57,7 @@ known-first-party = ["app", "tests", "sdlc_contract", "sdlc_control_plane", "sdl
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app", "packages/contract/src"]
+files = ["app", "packages/contract/src", "packages/worker-core/src", "packages/worker-java/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "packages"]

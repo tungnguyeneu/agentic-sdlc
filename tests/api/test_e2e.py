@@ -13,7 +13,7 @@ from app.core.settings import Settings
 from app.db.models import AuditEvent
 from app.db.session import make_engine, make_session_factory, session_scope
 from tests.launcher.helpers import remote_url
-from tests.workspace.gitrepo import run_git
+from tests.worker_core.workspace.gitrepo import run_git
 
 TERMINAL = ("DONE", "FAILED", "CANCELLED", "INTERRUPTED", "PARKED", "ESCALATED")
 

@@ -17,13 +17,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.main import create_app
 from app.core.settings import Settings
 from app.launcher.inprocess import client_factory, publisher, run_inline
-from app.worker.human import HumanLoop
-from app.worker.pipeline import StageContext, run_worker
-from app.worker.workspaces import local_workspace_factory
 from sdlc_contract.client import StageReport
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_worker.human import HumanLoop
+from sdlc_worker.pipeline import StageContext, run_worker
+from sdlc_worker.workspaces import local_workspace_factory
 from tests.e2e.test_gitea_e2e import OWNER, REPO, _clean, _pending, gitea, settings  # noqa: F401
-from tests.worker.test_gate_loop import ScriptedGates
+from tests.worker_core.worker.test_gate_loop import ScriptedGates
 
 pytestmark = pytest.mark.gitea
 

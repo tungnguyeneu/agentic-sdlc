@@ -20,12 +20,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.main import create_app
 from app.core.settings import Settings
 from app.launcher.inprocess import client_factory, publisher, run_inline
-from app.worker.human import HumanLoop
-from app.worker.pipeline import run_worker
-from app.worker.workspaces import local_workspace_factory
 from sdlc_contract.secrets import read_secret_file
 from sdlc_contract.states import RunStatus
-from tests.worker.test_gate_loop import ScriptedGates
+from sdlc_worker.human import HumanLoop
+from sdlc_worker.pipeline import run_worker
+from sdlc_worker.workspaces import local_workspace_factory
+from tests.worker_core.worker.test_gate_loop import ScriptedGates
 
 pytestmark = pytest.mark.gitea
 

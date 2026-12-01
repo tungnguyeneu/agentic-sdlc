@@ -11,9 +11,9 @@ from app.core.settings import Settings
 from app.db.models import Run
 from app.db.session import session_scope
 from app.launcher.inprocess import WorkerFn
-from app.worker.pipeline import run_worker
-from app.worker.workspaces import local_workspace_factory
-from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
+from sdlc_worker.pipeline import run_worker
+from sdlc_worker.workspaces import local_workspace_factory
+from tests.worker_core.workspace.gitrepo import SAMPLE_FILES, make_remote
 
 # A stand-in for the Gradle wrapper: writes passing reports for the tasks it is given, so the real gates run
 # end to end without a JDK. The Java end-to-end tests (tests/e2e) use the real sample repository.

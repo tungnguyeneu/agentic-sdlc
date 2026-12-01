@@ -2,9 +2,22 @@ import importlib
 
 import pytest
 
-AREAS = ["api", "core", "agents", "gates", "scm", "workspace", "stacks", "launcher", "worker", "db"]
+MODULES = [
+    "app.api",
+    "app.core",
+    "app.scm",
+    "app.launcher",
+    "app.db",
+    "sdlc_contract",
+    "sdlc_worker",
+    "sdlc_worker.agents",
+    "sdlc_worker.gates",
+    "sdlc_worker.workspace",
+    "sdlc_worker.stacks",
+    "sdlc_worker_java",
+]
 
 
-@pytest.mark.parametrize("area", AREAS)
-def test_area_package_imports(area: str) -> None:
-    importlib.import_module(f"app.{area}")
+@pytest.mark.parametrize("module", MODULES)
+def test_package_imports(module: str) -> None:
+    importlib.import_module(module)
