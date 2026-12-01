@@ -4,9 +4,10 @@ import { Router, RouterLink } from '@angular/router';
 import { Tag } from 'primeng/tag';
 
 import { ApiService, apiError } from '../api/api.service';
-import { ApprovalOut, InlineCommentIn } from '../api/models';
+import { ApprovalOut, ArtifactOut, InlineCommentIn } from '../api/models';
 import { ArtifactViewer } from '../shared/artifact-viewer';
 import { DecisionFormComponent } from './decision-form';
+import { ChangesReviewComponent } from './changes-review';
 import { PlanReviewComponent } from './plan-review';
 
 export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
@@ -20,7 +21,7 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
 
 @Component({
   selector: 'sdlc-approval-page',
-  imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent, PlanReviewComponent],
+  imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent, PlanReviewComponent, ChangesReviewComponent],
   template: `
     @if (approval(); as a) {
       <header>
@@ -40,6 +41,17 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
       @if (a.kind === 'plan' && planText() !== null) {
         <sdlc-plan-review [approval]="a" [planText]="planText()!" [previousText]="previousText()"
                           (comments)="comments.set($event)" (editedPlan)="submitEdit($event)" />
+      }
+
+      @if ((a.kind === 'tests' || a.kind === 'pre_pr') && changesText() !== null) {
+        <sdlc-changes-review [approval]="a" [changesText]="changesText()!" [prText]="prText()"
+                             (comments)="comments.set($event)" />
+      }
+      @for (f of flagged(); track f.name) {
+        <details class="flagged">
+          <summary>{{ f.name }}</summary>
+          <sdlc-artifact-viewer [runId]="a.run_id" [name]="f.name" [version]="f.version" />
+        </details>
       }
 
       @for (name of feedbackArtifacts(); track name.name) {
@@ -79,6 +91,9 @@ export class ApprovalPage implements OnInit {
   readonly error = signal('');
   readonly planText = signal<string | null>(null);
   readonly previousText = signal<string | undefined>(undefined);
+  readonly changesText = signal<string | null>(null);
+  readonly prText = signal<string | undefined>(undefined);
+  readonly flagged = signal<ArtifactOut[]>([]);
   readonly kindLabels = KIND_LABELS;
   readonly form = viewChild(DecisionFormComponent);
   readonly feedbackArtifacts = computed(() =>
@@ -94,6 +109,7 @@ export class ApprovalPage implements OnInit {
       next: (a) => {
         this.approval.set(a);
         this.loadPlan(a);
+        this.loadChanges(a);
       },
       error: (e: unknown) => this.error.set(apiError(e)),
     });
@@ -104,6 +120,34 @@ export class ApprovalPage implements OnInit {
     if (form) {
       form.planToSend.set(plan);
       form.submit('edit');
+    }
+  }
+
+  private loadChanges(a: ApprovalOut): void {
+    if (a.kind !== 'tests' && a.kind !== 'pre_pr') {
+      return;
+    }
+    for (const ref of a.artifacts) {
+      if (ref.name === 'changes.json' || ref.name === 'pr.md') {
+        this.api.artifactText(a.run_id, ref.name, ref.version).subscribe({
+          next: (t) => (ref.name === 'pr.md' ? this.prText.set(t) : this.changesText.set(t)),
+          error: (e: unknown) => this.error.set(apiError(e)),
+        });
+      }
+    }
+    if (a.kind === 'pre_pr') {
+      this.api.artifacts(a.run_id).subscribe({
+        next: (all) => {
+          const latest = new Map<string, ArtifactOut>();
+          for (const x of all) {
+            if (x.name.startsWith('build-files-') || x.name.startsWith('sonar-hotspots-')) {
+              latest.set(x.name, x);
+            }
+          }
+          this.flagged.set([...latest.values()]);
+        },
+        error: () => undefined,
+      });
     }
   }
 

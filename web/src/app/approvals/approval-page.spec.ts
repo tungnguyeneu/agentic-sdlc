@@ -17,6 +17,7 @@ async function render(current: ApprovalOut, decide: () => Observable<ApprovalOut
     approval: vi.fn(() => of(current)),
     decide: vi.fn(decide),
     artifactText: () => of(''),
+    artifacts: () => of([]),
   };
   TestBed.configureTestingModule({
     imports: [ApprovalPage],
