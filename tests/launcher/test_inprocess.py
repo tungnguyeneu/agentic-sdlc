@@ -314,6 +314,35 @@ def test_get_job_carries_kind(session_factory: sessionmaker[Session]) -> None:
     assert (job.kind, job.request_text, job.work_item_id) == ("follow_up", "more", wi)
 
 
+def test_follow_up_job_carries_earlier_jobs(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """A follow-up's agents see what earlier jobs asked for, their PR text and their review findings."""
+    import json
+
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    assert client.get_job(rid).previous == ""
+    review = {
+        "summary": "Clean change.",
+        "findings": [
+            {"severity": "suggestion", "file": "README.md", "line": 10, "title": "Docs missing", "detail": "Add lang."}
+        ],
+        "criteria": [],
+    }
+    client.put_artifact(rid, "review-1.json", json.dumps(review).encode())
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        service.get_run(rid).job.pr_section = "## Summary\n\nGreetings in four languages."
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        wi = service.get_run(rid).job.work_item_id
+        first_request = service.get_run(rid).job.request_text
+        follow = service.create_follow_up(wi, request_text="implement the review suggestion", actor="me").id
+    previous = client.get_job(follow).previous
+    assert "## Job 1 (initial)" in previous
+    assert first_request in previous
+    assert "Greetings in four languages." in previous
+    assert "- suggestion README.md:10: Docs missing. Add lang." in previous
+
+
 def _post(factory: sessionmaker[Session], run_id: int, type: str, body: str = "") -> int:
     from app.core.mailbox import MessageType
     from app.core.mailbox_service import MailboxService

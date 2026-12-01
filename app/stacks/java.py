@@ -21,7 +21,7 @@ BASE_ALLOWED = (".sdlc/**",)
 
 _ALLOWED: dict[Stage, tuple[str, ...]] = {
     Stage.TESTS: ("src/test/**", "src/main/**"),
-    Stage.IMPLEMENT: ("src/main/**", "build.gradle", "build.gradle.kts", "pom.xml"),
+    Stage.IMPLEMENT: ("src/main/**", "build.gradle", "build.gradle.kts", "pom.xml", "README.md", "docs/**"),
 }
 
 _PROTECTED = (

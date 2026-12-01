@@ -403,3 +403,26 @@ def test_review_prompt_carries_human_notes(tmp_path: Path) -> None:
     prompt = review_prompt(ctx, "d", False, ["AC-1"])
     assert "## Notes from humans" in prompt and "use UTC" in prompt
     assert "# Feedback" not in review_prompt(_review_ctx(tmp_path / "b"), "d", False, ["AC-1"])
+
+
+def test_prompts_show_earlier_jobs_only_when_there_are_some(tmp_path: Path) -> None:
+    import dataclasses
+
+    from app.worker.agent_stages import implement_prompt, plan_prompt, tests_prompt
+
+    deps = _deps(FakeRunner())
+    ctx = _ctx(tmp_path, Stage.IMPLEMENT)
+    assert "# Earlier jobs" not in implement_prompt(ctx, deps)
+    job = dataclasses.replace(ctx.job, previous="## Job 1 (initial)\n\n- suggestion README.md:10: Docs missing.")
+    ctx = dataclasses.replace(ctx, job=job)
+    for prompt in (plan_prompt(ctx, deps), tests_prompt(ctx, deps), implement_prompt(ctx, deps)):
+        assert "# Earlier jobs on this branch" in prompt and "README.md:10: Docs missing." in prompt
+
+
+def test_plan_prompt_lists_the_paths_later_stages_may_change(tmp_path: Path) -> None:
+    from app.worker.agent_stages import plan_prompt
+
+    prompt = plan_prompt(_ctx(tmp_path, Stage.PLAN), _deps(FakeRunner()))
+    assert "# Paths each stage may change" in prompt
+    assert "- tests: src/test/**, src/main/**" in prompt
+    assert "- implement: src/main/**, build.gradle, build.gradle.kts, pom.xml, README.md, docs/**" in prompt

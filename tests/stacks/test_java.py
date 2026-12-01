@@ -23,6 +23,7 @@ def test_detect(tmp_path: Path, files: list[str], expected: str | None) -> None:
 def test_allowlists() -> None:
     implement = PACK.allowlist(Stage.IMPLEMENT)
     assert "src/main/**" in implement and "build.gradle" in implement and "src/test/**" not in implement
+    assert "README.md" in implement and "docs/**" in implement  # documentation is part of an implementation
     assert "src/test/**" in PACK.allowlist(Stage.TESTS)
     assert PACK.allowlist(Stage.BUILD) == (".sdlc/**",)
     assert PACK.allowlist(Stage.PLAN) == (".sdlc/**",)

@@ -141,18 +141,39 @@ def _feedback_section(ctx: StageContext) -> str:
     return f"\n# Feedback\n\n{ctx.feedback}\n" if ctx.feedback else ""
 
 
-def plan_prompt(ctx: StageContext) -> str:
+def _previous_section(ctx: StageContext) -> str:
+    """A follow-up job's earlier jobs: what they asked for, their PR text and their review findings."""
+    return f"\n# Earlier jobs on this branch\n\n{ctx.job.previous}\n" if ctx.job.previous else ""
+
+
+def _paths_section(deps: AgentStageDeps) -> str:
+    """The paths the later agent stages may change: a plan task outside them cannot be done."""
+    lines = []
+    for stage in (Stage.TESTS, Stage.IMPLEMENT):
+        paths = [p for p in deps.pack.allowlist(stage) if not p.startswith(".sdlc/")]
+        lines.append(f"- {stage.value}: {', '.join(paths)}\n")
+    return (
+        "\n# Paths each stage may change\n\n"
+        + "".join(lines)
+        + "\nPlan only tasks those stages can do within these paths. Name anything else in the summary as out of "
+        "scope.\n"
+    )
+
+
+def plan_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
     schema = json.dumps(PlanDoc.model_json_schema(), indent=2)
     return (
         f"# Request\n\n{ctx.job.request_text}\n\n"
         f"# Output\n\nWrite {PLAN_PATH} with this JSON schema, then call finish.\n\n```json\n{schema}\n```\n"
+        f"{_paths_section(deps)}"
+        f"{_previous_section(ctx)}"
         f"{_feedback_section(ctx)}"
     )
 
 
 def _plan_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
-        result, report = _run_agent(ctx, deps, "planner", plan_prompt(ctx))
+        result, report = _run_agent(ctx, deps, "planner", plan_prompt(ctx, deps))
         if not report.passed:
             return report
         gate, _doc = check_plan(ctx.workspace.root)
@@ -174,6 +195,7 @@ def tests_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
         f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
         f"# Stub body\n\n`{deps.pack.stub_body}`\n\n"
         f"# Build command\n\n`{build}`\n"
+        f"{_previous_section(ctx)}"
         f"{_feedback_section(ctx)}"
     )
 
@@ -220,6 +242,7 @@ def implement_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
         f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
         f"# Build command\n\n`{build}`\n\n"
         "# Rules\n\nDo not edit tests. Make the failing tests pass by implementing the stubs and the plan.\n"
+        f"{_previous_section(ctx)}"
         f"{_feedback_section(ctx)}"
     )
 
@@ -256,6 +279,7 @@ def review_prompt(ctx: StageContext, diff: str, truncated: bool, criteria_ids: S
         f"# Changed files\n\n{changed}\n"
         f"# Diff\n\n{_fence(diff, 'diff')}{note}\n"
         f"# Criteria to judge\n\n{criteria}\n"
+        f"{_previous_section(ctx)}"
         f"{_feedback_section(ctx)}"
     )
 

@@ -48,7 +48,7 @@ to their own (§3.1).
 |---|---|---|---|---|
 | 1 | Plan | Planner agent | `.sdlc/` | Plan valid (tasks + acceptance criteria, schema check); **human approval** |
 | 2 | Tests (red) | Test-writer agent | `src/test/**`, stubs in `src/main/**` | Compiles; every new test fails, and only with an assertion error or `UnsupportedOperationException` |
-| 3 | Implement | Implementer agent | `src/main/**`, dependency declarations in `build.gradle*` / `pom.xml` | Path allowlist on `git diff`; build-file changes flagged for the pre-PR approval |
+| 3 | Implement | Implementer agent | `src/main/**`, dependency declarations in `build.gradle*` / `pom.xml`, `README.md`, `docs/**` | Path allowlist on `git diff`; build-file changes flagged for the pre-PR approval |
 | 4 | Build + tests | Code (`./gradlew` / `./mvnw`) | — | All tests green (JUnit XML) |
 | 5 | Style | Code (Checkstyle, check-only) | — | Zero violations |
 | 6 | Coverage | Code (JaCoCo, diff coverage) | — | Changed lines covered ≥ configured threshold (default 90%) |
@@ -320,7 +320,9 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
     is the merge base with the base branch and the last push is the branch tip: the PR diff and the review cover the
     whole branch, the pre-push gate checks what this job adds (from the tip it started from, so earlier jobs' and
     human commits pass), and the next push is a fast-forward. No rebase when the base branch moved. A missing run
-    branch fails the job at setup.
+    branch fails the job at setup. The follow-up's agent prompts get an `# Earlier jobs on this branch` section:
+    each earlier `DONE` job's request, PR text and latest review findings (at most 20,000 characters, oldest cut
+    first), so a request like "do the review suggestion" can be acted on.
   - **PR per job:** the control plane stores each job's PR title and text (`job.pr_title`, `job.pr_section`). The
     PR keeps the first job's title. With two jobs or more the body is `# Job <n> (<kind>)` sections joined by `---`,
     capped at 60,000 characters (the oldest sections are cut first). One job: the body as the worker wrote it. A
@@ -697,5 +699,7 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   into marked feedback sections or user messages, never into the system message.
 - 2026-12-01: `optional_gates.approve_plan` (default true) lets a repository skip the plan approval at any autonomy
   level; tests and pre-PR approvals follow the level as before.
+- 2026-12-01: follow-up prompts carry earlier jobs (request, PR text, review findings); Implement may edit
+  `README.md` and `docs/**`; the Plan prompt lists the paths Tests and Implement may change.
 - 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
   container runs one run, because it mounts only that run's directory.

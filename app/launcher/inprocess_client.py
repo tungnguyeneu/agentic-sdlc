@@ -1,6 +1,7 @@
 """In-process ControlPlaneClient (dev): calls RunService directly, one transaction per call."""
 
 import hashlib
+import json
 import logging
 import re
 import threading
@@ -34,6 +35,8 @@ ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 REPLY_POLL_S = 0.5
 MAX_LOG_TEXT = 4000
 MAX_PR_BODY_CHARS = 60_000
+MAX_PREVIOUS_CHARS = 20_000  # earlier jobs' text in a follow-up's prompts
+MAX_REVIEW_BYTES = 1_000_000
 JOB_SEPARATOR = "\n\n---\n\n"
 _CUT = "\n\n[earlier text cut]\n"
 run_logger = logging.getLogger("app.worker.run")
@@ -113,6 +116,7 @@ class InProcessControlPlaneClient:
                 build_tool=work_item.repository.build_tool,
                 autonomy=work_item.repository.autonomy_level,
                 kind=job.kind,
+                previous=self._previous(s, job),
             )
 
     def stage_started(self, run_id: int, stage: Stage) -> None:
@@ -232,6 +236,66 @@ class InProcessControlPlaneClient:
             RunService(s).record_pr(run_id, number=pr.number, url=pr.url, actor=WORKER)
         return pr.url
 
+    def _previous(self, s: Session, job: Job) -> str:
+        """The earlier DONE jobs of the work item, oldest first: request, PR text and the latest review findings.
+        Capped at MAX_PREVIOUS_CHARS; the oldest text is cut first."""
+        earlier = s.scalars(
+            select(Job)
+            .where(Job.work_item_id == job.work_item_id, Job.id < job.id, Job.status == RunStatus.DONE)
+            .order_by(Job.id)
+        )
+        ids = s.scalars(select(Job.id).where(Job.work_item_id == job.work_item_id).order_by(Job.id))
+        numbers = {job_id: n for n, job_id in enumerate(ids, 1)}
+        parts = []
+        for j in earlier:
+            part = f"## Job {numbers[j.id]} ({j.kind})\n\n### Request\n\n{j.request_text.strip()}\n"
+            if j.pr_section:
+                part += f"\n### Pull request text\n\n{j.pr_section.strip()}\n"
+            findings = self._review_findings(s, j)
+            if findings:
+                part += f"\n### Review findings\n\n{findings}"
+            parts.append(part)
+        text = "\n".join(parts)
+        if len(text) > MAX_PREVIOUS_CHARS:
+            text = _CUT.lstrip() + text[len(text) - MAX_PREVIOUS_CHARS :]
+        return text
+
+    def _review_findings(self, s: Session, job: Job) -> str:
+        """`- <severity> <file>:<line>: <title>. <detail>` per finding of the job's latest review report."""
+        artifact = s.scalar(
+            select(Artifact)
+            .join(Run, Artifact.run_id == Run.id)
+            .where(Run.job_id == job.id, Artifact.name.like("review-%.json"))
+            .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+            .limit(1)
+        )
+        data = self._read_artifact(artifact, MAX_REVIEW_BYTES) if artifact is not None else None
+        try:
+            report = json.loads(data) if data is not None else None
+        except ValueError:
+            return ""
+        findings = report.get("findings") if isinstance(report, dict) else None
+        if not isinstance(findings, list):
+            return ""
+        lines = []
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            where = f"{f.get('file', '')}:{f.get('line')}" if f.get("line") is not None else str(f.get("file", ""))
+            detail = str(f.get("detail", "")).strip()
+            lines.append(
+                f"- {f.get('severity', '')} {where}: {f.get('title', '')}." + (f" {detail}" if detail else "") + "\n"
+            )
+        return "".join(lines)
+
+    def _read_artifact(self, artifact: Artifact, limit: int) -> bytes | None:
+        """An artifact's bytes (at most `limit`), only from inside the artifact directory."""
+        path = Path(artifact.storage_ref).resolve()
+        if not path.is_relative_to(self._artifact_dir.resolve()) or not path.is_file():
+            return None
+        with path.open("rb") as f:
+            return f.read(limit)
+
     def _recover_section(self, s: Session, job: Job) -> None:
         """A job that finished before PR sections were stored (M9): its section is the latest pr.md it wrote."""
         artifact = s.scalar(
@@ -241,13 +305,10 @@ class InProcessControlPlaneClient:
             .order_by(Artifact.created_at.desc(), Artifact.id.desc())
             .limit(1)
         )
-        if artifact is None:
+        data = self._read_artifact(artifact, MAX_PR_BODY_CHARS * 4) if artifact is not None else None
+        if data is None:
             return
-        path = Path(artifact.storage_ref).resolve()
-        if not path.is_relative_to(self._artifact_dir.resolve()) or not path.is_file():
-            return
-        with path.open("rb") as f:
-            text = f.read(MAX_PR_BODY_CHARS * 4).decode("utf-8", errors="replace")
+        text = data.decode("utf-8", errors="replace")
         heading, _, body = text.partition("\n\n")
         if heading.startswith("# "):
             job.pr_title = job.pr_title or heading[2:].strip()[:200]
