@@ -42,3 +42,23 @@ def test_worker_does_not_import_db_code() -> None:
 def test_worker_container_modules_are_scanned() -> None:
     files = {p.name for d in WORKER_SIDE for p in d.rglob("*.py")}
     assert {"cli.py", "wiring.py", "http_client.py"} <= files
+
+
+def _bad(files: list[Path], forbidden: tuple[str, ...]) -> set[str]:
+    return {
+        f"{p.name}: {name}"
+        for p in files
+        for name in _imports(p)
+        if any(name == f or name.startswith(f + ".") for f in forbidden)
+    }
+
+
+def test_control_plane_imports_no_worker_code() -> None:
+    files = list(APP.rglob("*.py"))
+    assert files
+    assert not _bad(files, ("sdlc_worker", "sdlc_worker_java"))
+
+
+def test_worker_imports_no_control_plane_code() -> None:
+    files = [p for d in WORKER_SIDE for p in d.rglob("*.py")]
+    assert not _bad(files, ("app", "sdlc_control_plane", "sqlalchemy"))

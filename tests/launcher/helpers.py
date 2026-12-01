@@ -1,18 +1,13 @@
 """Shared helpers for launcher tests."""
 
-import functools
 from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.queue import claim_run
 from app.core.runs import RunService
-from app.core.settings import Settings
 from app.db.models import Run
 from app.db.session import session_scope
-from app.launcher.inprocess import WorkerFn
-from sdlc_worker.pipeline import run_worker
-from sdlc_worker.workspaces import local_workspace_factory
 from tests.worker_core.workspace.gitrepo import SAMPLE_FILES, make_remote
 
 # A stand-in for the Gradle wrapper: writes passing reports for the tasks it is given, so the real gates run
@@ -39,15 +34,6 @@ def remote_url(tmp: Path) -> str:
     """A bare repository with the sample layout and a fake Gradle wrapper whose builds pass."""
     files = {**SAMPLE_FILES, "gradlew": FAKE_GRADLEW, ".gitignore": "build/\n.gradle/\n"}
     return make_remote(tmp / "remote", files, executable=("gradlew",))
-
-
-def real_worker(tmp: Path) -> WorkerFn:
-    """Git workspaces and dummy stages, no gates (the M2 pipeline): the sample layout has no build wrapper."""
-    settings = Settings(_env_file=None, work_dir=tmp / "work")
-    factory = local_workspace_factory(
-        settings.work_dir, author_name=settings.git_author_name, author_email=settings.git_author_email
-    )
-    return functools.partial(run_worker, workspace_factory=factory)
 
 
 def queue_run(factory: sessionmaker[Session], url: str = "file:///r.git", *, autonomy: str = "supervised") -> int:

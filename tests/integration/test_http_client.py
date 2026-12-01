@@ -3,7 +3,6 @@
 import threading
 import time
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -229,14 +228,14 @@ def test_log_buffer_is_thread_safe(tmp_path: Path) -> None:
     assert received == [f"line {i}" for i in range(3000)]  # in order, too
 
 
-def test_http_mailbox_pause_next_round_trip(
+def test_http_mailbox_and_pause_round_trip(
     sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> None:
     from app.core.mailbox_service import MailboxService
     from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
-    api = _app(sqlite_url, session_factory, tmp_path, worker_idle_s=60)
+    api = _app(sqlite_url, session_factory, tmp_path)
     client = _client(session_factory, rid, tmp_path, api)
     with session_scope(session_factory) as s:
         wi = RunService(s).get_run(rid).job.work_item_id
@@ -249,42 +248,8 @@ def test_http_mailbox_pause_next_round_trip(
         assert RunService(s).get_run(rid).status == RunStatus.PAUSED
     client.set_paused(rid, False)
     client.finish_run(rid, RunStatus.DONE)
-    assert client.next_run(rid, wait_s=0) is None
     with session_scope(session_factory) as s:
-        follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
-    assert client.next_run(rid, wait_s=1) == follow
-    following = client.for_run(follow)
-    assert following.get_job(follow).run_id == follow
-    following.finish_run(follow, RunStatus.CANCELLED, "cancelled by me")
-    with session_scope(session_factory) as s:
-        assert RunService(s).get_run(follow).status == RunStatus.CANCELLED
-
-
-def test_http_next_run_survives_a_lost_reply(
-    sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
-) -> None:
-    """The control plane claimed the follow-up but the reply never arrived: asking again returns the same run, so it
-    is not left RUNNING for a worker that gave up."""
-    rid = claimed_run(session_factory)
-    api = _app(sqlite_url, session_factory, tmp_path, worker_idle_s=60)
-    lost: list[str] = []
-
-    class LoseFirstNextReply(TestClient):
-        def request(self, method: str, url: httpx._types.URLTypes, **kwargs: Any) -> httpx.Response:  # type: ignore[override]
-            response = super().request(method, url, **kwargs)
-            if str(url).endswith("/next") and not lost:
-                lost.append(str(url))
-                raise httpx.ReadError("connection reset")
-            return response
-
-    http = LoseFirstNextReply(api.app)
-    client = _client(session_factory, rid, tmp_path, http, sleep=lambda s: None)
-    client.finish_run(rid, RunStatus.DONE)
-    with session_scope(session_factory) as s:
-        wi = RunService(s).get_run(rid).job.work_item_id
-        follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
-    assert client.next_run(rid, wait_s=0) == follow
-    assert lost == [f"/internal/runs/{rid}/next"]
+        assert RunService(s).get_run(rid).status == RunStatus.DONE
 
 
 def test_http_messages_interrupted_when_stopping(tmp_path: Path) -> None:

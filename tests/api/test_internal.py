@@ -16,7 +16,7 @@ def _token(factory: sessionmaker[Session], rid: int) -> str:
 
 
 def _auth(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
+    return {"Authorization": f"Bearer {token}", "X-SDLC-Contract": "1"}
 
 
 def test_internal_auth(client: TestClient, session_factory: sessionmaker[Session]) -> None:
@@ -24,20 +24,22 @@ def test_internal_auth(client: TestClient, session_factory: sessionmaker[Session
     other = queue_run(session_factory, "file:///other.git")
     token = _token(session_factory, rid)
     other_token = _token(session_factory, other)
-    assert client.get(f"/internal/runs/{rid}/job").status_code == 401
-    assert client.get(f"/internal/runs/{rid}/job", headers=_auth("nope")).status_code == 401
-    assert client.get(f"/internal/runs/{rid}/job", headers=_auth(other_token)).status_code == 401
-    assert client.get(f"/internal/runs/{rid}/job", headers=_auth(token)).status_code == 200
-    assert client.post(f"/internal/runs/{rid}/finish", json={"status": "DONE"}, headers=_auth(token)).status_code == 200
-    assert client.get(f"/internal/runs/{rid}/job", headers=_auth(token)).status_code == 409
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers={"X-SDLC-Contract": "1"}).status_code == 401
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers=_auth("nope")).status_code == 401
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers=_auth(other_token)).status_code == 401
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers=_auth(token)).status_code == 200
+    assert (
+        client.post(f"/internal/v1/runs/{rid}/finish", json={"status": "DONE"}, headers=_auth(token)).status_code == 200
+    )
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers=_auth(token)).status_code == 409
     no_token = queue_run(session_factory, "file:///third.git")
-    assert client.get(f"/internal/runs/{no_token}/job", headers=_auth(token)).status_code == 401
+    assert client.get(f"/internal/v1/runs/{no_token}/job", headers=_auth(token)).status_code == 401
 
 
 def test_internal_routes_drive_a_run(client: TestClient, session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
     h = _auth(_token(session_factory, rid))
-    base = f"/internal/runs/{rid}"
+    base = f"/internal/v1/runs/{rid}"
     job = client.get(f"{base}/job", headers=h).json()
     assert (job["run_id"], job["entry_stage"], job["autonomy"]) == (rid, "plan", "supervised")
     assert client.post(f"{base}/stages/plan/start", headers=h).status_code == 200
@@ -66,7 +68,7 @@ def test_internal_routes_drive_a_run(client: TestClient, session_factory: sessio
 def test_internal_errors(client: TestClient, session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
     h = _auth(_token(session_factory, rid))
-    base = f"/internal/runs/{rid}"
+    base = f"/internal/v1/runs/{rid}"
     report = {"stage": "build", "passed": True}
     assert client.post(f"{base}/stages/build/finish", json=report, headers=h).status_code == 409
     assert client.post(f"{base}/stages/plan/finish", json=report, headers=h).status_code == 422  # stage mismatch
@@ -79,13 +81,13 @@ def test_internal_errors(client: TestClient, session_factory: sessionmaker[Sessi
     assert client.post(f"{base}/finish", json={"status": "RUNNING"}, headers=h).status_code == 409
 
 
-def test_internal_mailbox_pause_and_next(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+def test_internal_mailbox_and_pause(client: TestClient, session_factory: sessionmaker[Session]) -> None:
     from app.core.mailbox_service import MailboxService
     from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     h = _auth(_token(session_factory, rid))
-    base = f"/internal/runs/{rid}"
+    base = f"/internal/v1/runs/{rid}"
     with session_scope(session_factory) as s:
         wi = RunService(s).get_run(rid).job.work_item_id
         mid = MailboxService(s).post(wi, MessageType.INFO, "use UTC", actor="me").id
@@ -103,48 +105,17 @@ def test_internal_mailbox_pause_and_next(client: TestClient, session_factory: se
     assert client.get(f"/api/runs/{rid}").json()["status"] == "PAUSED"
     assert client.post(f"{base}/pause", json={"paused": False}, headers=h).status_code == 200
     assert client.post(f"{base}/finish", json={"status": "DONE"}, headers=h).status_code == 200
-    # Idle reuse is off by default: an ended run's token is dead, also for /next.
-    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 409
+    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code in (404, 405)  # idle reuse is gone
 
 
-def _idle_client(sqlite_url: str, factory: sessionmaker[Session], idle_s: float) -> TestClient:
-    from app.api.main import create_app
-    from app.core.settings import Settings
-
-    settings = Settings(_env_file=None, database_url=sqlite_url, dispatcher_enabled=False, worker_idle_s=idle_s)
-    return TestClient(create_app(settings, factory))
-
-
-def test_internal_next_with_idle_reuse(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
-    from datetime import timedelta
-
-    from sdlc_contract.clock import utcnow
-
+def test_contract_version_checked(client: TestClient, session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
-    h = _auth(_token(session_factory, rid))
-    base = f"/internal/runs/{rid}"
-    with _idle_client(sqlite_url, session_factory, 60) as client:
-        assert client.post(f"{base}/finish", json={"status": "DONE"}, headers=h).status_code == 200
-        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": None}
-        with session_scope(session_factory) as s:
-            wi = RunService(s).get_run(rid).job.work_item_id
-            follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
-        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
-        assert client.get(f"/api/runs/{follow}").json()["status"] == "RUNNING"
-        assert client.get(f"/internal/runs/{follow}/job", headers=h).status_code == 200  # same token, new run
-        # The reply was lost and the worker asks again: the run its token now holds, until that run starts.
-        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
-        assert client.post(f"/internal/runs/{follow}/stages/plan/start", headers=h).status_code == 200
-        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 401  # the token moved
-        # Past the idle window the ended run's token is dead.
-        assert client.post(f"/internal/runs/{follow}/finish", json={"status": "DONE"}, headers=h).status_code == 200
-        with session_scope(session_factory) as s:
-            RunService(s).get_run(follow).ended_at = utcnow() - timedelta(seconds=61)
-        assert client.post(f"/internal/runs/{follow}/next", json={"wait": 0}, headers=h).status_code == 409
-
-
-def test_internal_next_refuses_failed_run(client: TestClient, session_factory: sessionmaker[Session]) -> None:
-    rid = claimed_run(session_factory)
-    h = _auth(_token(session_factory, rid))
-    assert client.post(f"/internal/runs/{rid}/finish", json={"status": "FAILED"}, headers=h).status_code == 200
-    assert client.post(f"/internal/runs/{rid}/next", json={"wait": 0}, headers=h).status_code == 409
+    token = {"Authorization": f"Bearer {_token(session_factory, rid)}"}
+    missing = client.get(f"/internal/v1/runs/{rid}/job", headers=token)
+    assert missing.status_code == 426 and "speaks 1" in missing.json()["detail"]
+    other = client.get(f"/internal/v1/runs/{rid}/job", headers={**token, "X-SDLC-Contract": "2"})
+    assert other.status_code == 426
+    assert other.json()["detail"] == "worker speaks contract 2; this control plane speaks 1"
+    assert client.get(f"/internal/v1/runs/{rid}/job", headers={**token, "X-SDLC-Contract": "1"}).status_code == 200
+    old_prefix = "/internal/" + f"runs/{rid}/job"  # before the contract was versioned
+    assert client.get(old_prefix, headers=token).status_code in (404, 405)

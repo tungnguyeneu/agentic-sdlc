@@ -13,12 +13,13 @@ from pathlib import Path
 import pytest
 
 from app.core.settings import Settings
-from app.launcher.inprocess import default_worker_fn
 from sdlc_contract.plan import PlanDoc
 from sdlc_contract.states import RunStatus, Stage
 from sdlc_worker.gates.plan import PLAN_PATH
+from sdlc_worker.settings import WorkerSettings
+from sdlc_worker.wiring import build_worker
 from sdlc_worker.workspaces import repo_cache_dir
-from tests.e2e.test_java_gates import SAMPLE, _java_home
+from tests.integration.e2e.test_java_gates import SAMPLE, _java_home
 from tests.worker_core.worker.fakes import RecordingClient
 from tests.worker_core.workspace.gitrepo import make_remote_from_dir
 
@@ -43,7 +44,8 @@ def test_feature_from_spec(tmp_path: Path, java_build_cache: Path) -> None:
     client = RecordingClient(repository_url=url, autonomy="autonomous")  # no approvals; escalations still ask
     client.job = replace(client.job, request_text=REQUEST, config={"sonar": {"project_key": "sdlc-e2e-llm"}})
 
-    status = default_worker_fn(settings)(1, client)
+    worker = build_worker(WorkerSettings(**{name: getattr(settings, name) for name in WorkerSettings.model_fields}))
+    status = worker(1, client)
 
     reports = [a[1] for a in client.names("stage_finished")]
     tokens = sum((r.input_tokens or 0) + (r.output_tokens or 0) for r in reports)

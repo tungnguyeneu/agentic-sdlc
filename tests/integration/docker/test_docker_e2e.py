@@ -26,7 +26,7 @@ from app.db.models import LogLine
 from app.db.session import make_engine, make_session_factory, session_scope
 from app.launcher.docker import DockerLauncher, container_name, repo_key
 from sdlc_contract.secrets import read_secret_file
-from tests.docker.conftest import TEST_TAG
+from tests.integration.docker.conftest import TEST_TAG
 
 pytestmark = [pytest.mark.docker, pytest.mark.gitea]
 

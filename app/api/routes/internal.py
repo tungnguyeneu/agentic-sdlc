@@ -6,7 +6,6 @@ needs the run-scoped bearer token of that run, and the run must not have ended.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request
@@ -14,35 +13,44 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.schemas import MAX_ID
+from app.api.worker_api import WorkerApi
 from app.core.approvals import NotPending
 from app.core.runs import InvalidToken, NotFound, RunService
 from app.db.session import session_scope
-from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import ScmError
 from sdlc_contract.errors import RunEnded
 from sdlc_contract.mailbox import MessageType
 from sdlc_contract.states import InvalidTransition, RunStatus, Stage
+from sdlc_contract.version import CONTRACT_VERSION
 from sdlc_contract.wire import job_to_json, mail_to_json, reply_to_json, report_from_json, request_from_json
 
-router = APIRouter(prefix="/internal/runs/{run_id}", tags=["internal"])
+
+def contract_version(x_sdlc_contract: Annotated[str | None, Header()] = None) -> None:
+    """Every worker call names its contract version; another major gets 426 with both versions."""
+    if x_sdlc_contract is None:
+        raise HTTPException(
+            status_code=426, detail=f"worker contract version missing; this control plane speaks {CONTRACT_VERSION}"
+        )
+    if x_sdlc_contract.strip().split(".", 1)[0] != str(CONTRACT_VERSION):
+        spoken = x_sdlc_contract.strip()[:20]
+        raise HTTPException(
+            status_code=426, detail=f"worker speaks contract {spoken}; this control plane speaks {CONTRACT_VERSION}"
+        )
+
+
+router = APIRouter(prefix="/internal/v1/runs/{run_id}", tags=["internal"], dependencies=[Depends(contract_version)])
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 MAX_LOG_LINES = 500
 MAX_WAIT_S = 30
 
 
-def _check(
-    run_id: int,
-    request: Request,
-    authorization: str | None,
-    ended_ok: frozenset[RunStatus],
-    ended_within: timedelta | None = None,
-) -> int:
+def _check(run_id: int, request: Request, authorization: str | None) -> int:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="run token required")
     try:
         with session_scope(request.app.state.session_factory) as s:
-            RunService(s).check_worker_token(run_id, token, ended_ok=ended_ok, ended_within=ended_within)
+            RunService(s).check_worker_token(run_id, token)
     except InvalidToken as exc:
         raise HTTPException(status_code=401, detail="invalid run token") from exc
     except InvalidTransition as exc:
@@ -55,32 +63,18 @@ def worker_run(
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
 ) -> int:
-    return _check(run_id, request, authorization, frozenset())
-
-
-def done_worker_run(
-    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
-    request: Request,
-    authorization: Annotated[str | None, Header()] = None,
-) -> int:
-    """For `/next` only: with idle reuse on, the worker of a run that ended DONE less than `worker_idle_s` ago may
-    take the next job of its work item. With it off (the default) an ended run's token is dead."""
-    idle_s = request.app.state.settings.worker_idle_s
-    if idle_s <= 0:
-        raise HTTPException(status_code=409, detail="run has ended (idle worker reuse is off)")
-    return _check(run_id, request, authorization, frozenset({RunStatus.DONE}), timedelta(seconds=idle_s))
+    return _check(run_id, request, authorization)
 
 
 RunDep = Annotated[int, Depends(worker_run)]
-DoneRunDep = Annotated[int, Depends(done_worker_run)]
 
 
-def _client(request: Request) -> InProcessControlPlaneClient:
-    client: InProcessControlPlaneClient = request.app.state.internal_client
-    return client
+def _client(request: Request) -> WorkerApi:
+    api: WorkerApi = request.app.state.worker_api
+    return api
 
 
-ClientDep = Annotated[InProcessControlPlaneClient, Depends(_client)]
+ClientDep = Annotated[WorkerApi, Depends(_client)]
 
 
 @contextmanager
@@ -120,10 +114,6 @@ class SettleIn(BaseModel):
 
 class PauseIn(BaseModel):
     paused: bool
-
-
-class NextIn(BaseModel):
-    wait: float = Field(0, ge=0, le=MAX_WAIT_S)
 
 
 def _types(raw: str) -> frozenset[MessageType]:
@@ -251,30 +241,3 @@ def set_paused(run_id: RunDep, body: PauseIn, client: ClientDep) -> dict[str, st
     with _errors():
         client.set_paused(run_id, body.paused)
     return {"status": "ok"}
-
-
-def _replayed_next(run_id: int, request: Request, authorization: str | None) -> int | None:
-    """A repeated `/next` (the reply to the first was lost): the run this token was moved to, if not started yet."""
-    if request.app.state.settings.worker_idle_s <= 0:
-        return None
-    scheme, _, token = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        return None
-    with session_scope(request.app.state.session_factory) as s:
-        return RunService(s).replayed_claim(run_id, token)
-
-
-@router.post("/next")
-def next_run(
-    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
-    body: NextIn,
-    request: Request,
-    client: ClientDep,
-    authorization: Annotated[str | None, Header()] = None,
-) -> dict[str, int | None]:
-    replayed = _replayed_next(run_id, request, authorization)
-    if replayed is not None:
-        return {"run_id": replayed}
-    done_worker_run(run_id, request, authorization)
-    with _errors():
-        return {"run_id": client.next_run(run_id, wait_s=body.wait)}

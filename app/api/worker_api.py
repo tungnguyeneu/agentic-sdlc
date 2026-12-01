@@ -1,4 +1,4 @@
-"""In-process ControlPlaneClient (dev): calls RunService directly, one transaction per call."""
+"""The control plane side of the internal worker API: each call is one transaction on the services."""
 
 import hashlib
 import json
@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.approvals import ApprovalService
 from app.core.mailbox_service import MailboxService
-from app.core.queue import WorkItemBusy, claim_run
 from app.core.runs import RunService
 from app.db.models import Artifact, Job, LogLine, Run
 from app.db.session import session_scope
@@ -26,7 +25,7 @@ from sdlc_contract.clock import utcnow
 from sdlc_contract.errors import RunEnded
 from sdlc_contract.human import HumanReply, HumanRequest, RequestStatus
 from sdlc_contract.mailbox import MailMessage, MessageType
-from sdlc_contract.states import TERMINAL, InvalidTransition, RunStatus, Stage
+from sdlc_contract.states import TERMINAL, RunStatus, Stage
 from sdlc_contract.validation import run_branch_name
 
 WORKER = "worker"
@@ -79,7 +78,7 @@ def _check_live(s: Session, run_id: int) -> None:
         raise RunEnded(status, f"run {run_id} has ended: {status.value}")
 
 
-class InProcessControlPlaneClient:
+class WorkerApi:
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -335,38 +334,3 @@ class InProcessControlPlaneClient:
     def set_paused(self, run_id: int, paused: bool) -> None:
         with session_scope(self._factory) as s:
             RunService(s).transition(run_id, RunStatus.PAUSED if paused else RunStatus.RUNNING, actor=WORKER)
-
-    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
-        """Claims (with `claim_run`, one writer per branch) the oldest QUEUED run of this DONE run's work item and
-        moves the run token to it. Never a run of another work item."""
-        deadline = time.monotonic() + wait_s
-        while True:
-            with session_scope(self._factory) as s:
-                claimed = self._claim_next(s, run_id)
-            remaining = deadline - time.monotonic()
-            if claimed is not None or remaining <= 0:
-                return claimed
-            if self._stop.wait(min(REPLY_POLL_S, remaining)):
-                return None  # the control plane stops: the idle worker simply ends
-
-    def _claim_next(self, s: Session, run_id: int) -> int | None:
-        done = RunService(s).get_run(run_id)
-        if done.status != RunStatus.DONE:
-            raise ValueError(f"run {run_id} is {done.status}: only a DONE run's worker takes the next job")
-        candidate = s.scalar(
-            select(Run.id)
-            .join(Job, Run.job_id == Job.id)
-            .where(Job.work_item_id == done.job.work_item_id, Run.status == RunStatus.QUEUED)
-            .order_by(Run.created_at, Run.id)
-            .limit(1)
-        )
-        if candidate is None:
-            return None
-        try:
-            with s.begin_nested():
-                run = claim_run(s, candidate)
-        except (WorkItemBusy, InvalidTransition):
-            return None  # the dispatcher (or another worker) took it
-        run.worker_token_hash, done.worker_token_hash = done.worker_token_hash, None
-        s.flush()
-        return run.id

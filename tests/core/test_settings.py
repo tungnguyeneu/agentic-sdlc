@@ -107,7 +107,7 @@ def test_settings_launcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(f"SDLC_{name}", raising=False)
     s = Settings(_env_file=None)
     assert (s.launcher, s.docker_network, s.worker_cpus, s.worker_memory, s.worker_pids, s.worker_image_tag) == (
-        "inprocess",
+        "docker",
         "host",
         2,
         "4g",

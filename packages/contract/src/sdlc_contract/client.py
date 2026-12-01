@@ -85,8 +85,3 @@ class ControlPlaneClient(Protocol):
     def set_paused(self, run_id: int, paused: bool) -> None:
         """A mailbox `pause` moves the run RUNNING -> PAUSED; `resume` moves it back."""
         ...
-
-    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
-        """After this run ended DONE: wait up to `wait_s` seconds for a QUEUED run of the same work item and claim it
-        for this worker (the run token moves to it). Returns its id, or None."""
-        ...

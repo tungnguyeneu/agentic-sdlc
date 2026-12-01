@@ -10,14 +10,15 @@ from starlette.types import Scope
 
 
 class SpaStaticFiles(StaticFiles):
-    """Static files; an unknown app route (no file extension, not under api/) gets index.html."""
+    """Static files; an unknown app route (no file extension, not under api/ or internal/) gets index.html."""
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
             return await super().get_response(path, scope)
         except HTTPException as exc:
             name = PurePosixPath(path).name
-            if exc.status_code != 404 or path == "api" or path.startswith("api/") or "." in name:
+            top = path.split("/", 1)[0]
+            if exc.status_code != 404 or top in ("api", "internal") or "." in name:
                 raise
             return await super().get_response("index.html", scope)
 

@@ -116,10 +116,6 @@ class RecordingClient:
         self.calls.append(("set_paused", (run_id, paused)))
         self.paused.append(paused)
 
-    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
-        self.calls.append(("next_run", (run_id, wait_s)))
-        return None
-
     def names(self, method: str) -> list[tuple[Any, ...]]:
         return [args for name, args in self.calls if name == method]
 

@@ -19,12 +19,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.main import create_app
 from app.core.settings import Settings
-from app.launcher.inprocess import client_factory, publisher, run_inline
 from sdlc_contract.secrets import read_secret_file
 from sdlc_contract.states import RunStatus
 from sdlc_worker.human import HumanLoop
 from sdlc_worker.pipeline import run_worker
+from sdlc_worker.wiring import publisher
 from sdlc_worker.workspaces import local_workspace_factory
+from tests.integration.harness import run_over_http
 from tests.worker_core.worker.test_gate_loop import ScriptedGates
 
 pytestmark = pytest.mark.gitea
@@ -77,7 +78,6 @@ def _pending(api: TestClient, run_id: int, seen: set[int], timeout_s: float = 60
 
 def test_gitea_pr_flow(settings: Settings, gitea: httpx.Client, session_factory: sessionmaker[Session]) -> None:
     url = f"{settings.git_base_url.rstrip('/')}/{OWNER}/{REPO}.git"
-    artifact_dir = settings.work_dir / "artifacts"
     worker_fn = functools.partial(
         run_worker,
         workspace_factory=local_workspace_factory(
@@ -94,14 +94,7 @@ def test_gitea_pr_flow(settings: Settings, gitea: httpx.Client, session_factory:
         _clean(gitea, branch)
         try:
             with ThreadPoolExecutor(1) as pool:
-                future = pool.submit(
-                    run_inline,
-                    run["id"],
-                    session_factory,
-                    worker_fn,
-                    artifact_dir=artifact_dir,
-                    make_client=client_factory(settings, session_factory, artifact_dir),
-                )
+                future = pool.submit(run_over_http, run["id"], session_factory, settings.work_dir, worker_fn, api=api)
                 seen: set[int] = set()
                 plan = _pending(api, run["id"], seen)
                 assert plan["kind"] == "plan"

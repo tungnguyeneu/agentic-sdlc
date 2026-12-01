@@ -21,8 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.runs import RunService
 from app.core.settings import Settings
 from app.db.session import session_scope
-from app.launcher.inprocess import fail_if_not_terminal
-from sdlc_worker.stacks.registry import get_pack
+from app.launcher.common import fail_if_not_terminal
 
 logger = logging.getLogger(__name__)
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -130,6 +129,11 @@ def docker_run_argv(
     return [*argv, image, "sdlc-worker", "--run-id", str(run_id)]
 
 
+def worker_image(stack: str, tag: str) -> str:
+    """The worker image of a stack: `agentic-sdlc-worker-<stack>:<tag>`."""
+    return f"agentic-sdlc-worker-{stack}:{tag}"
+
+
 def _write_private(path: Path, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
@@ -152,9 +156,6 @@ class DockerLauncher:
     ) -> None:
         self._factory = session_factory
         self._settings = settings
-        if settings.worker_idle_s > 0:
-            # A container mounts only its first run's directory: a later run of the work item has nowhere to clone.
-            logger.warning("SDLC_WORKER_IDLE_S applies to in-process workers only; worker containers run one run")
         self._max_parallel = max_parallel
         self._run = run
         self._uid = os.getuid() if uid is None else uid
@@ -187,7 +188,6 @@ class DockerLauncher:
             repo = service.get_run(run_id).job.work_item.repository
             url, stack = repo.url, repo.stack
             token = service.issue_worker_token(run_id)
-        pack = get_pack(stack)
         secrets_dir = work / "secrets" / str(run_id)
         token_file = secrets_dir / "run_token"
         _write_private(token_file, token)
@@ -203,7 +203,7 @@ class DockerLauncher:
             cache_dir=cache_dir,
             locks_dir=locks_dir,
             cache_key=key,
-            image=f"{pack.image_name}:{self._settings.worker_image_tag}",
+            image=worker_image(stack, self._settings.worker_image_tag),
             uid=self._uid,
             gid=self._gid,
         )

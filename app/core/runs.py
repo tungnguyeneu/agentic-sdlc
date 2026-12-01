@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -278,16 +278,8 @@ class RunService:
         self.session.flush()
         return token
 
-    def check_worker_token(
-        self,
-        run_id: int,
-        token: str,
-        *,
-        ended_ok: frozenset[RunStatus] = frozenset(),
-        ended_within: timedelta | None = None,
-    ) -> Run:
-        """The run, if `token` is its worker's token and the run has not ended, or ended in one of `ended_ok` less
-        than `ended_within` ago."""
+    def check_worker_token(self, run_id: int, token: str) -> Run:
+        """The run, if `token` is its worker's token and the run has not ended."""
         run = self.session.get(Run, run_id)
         if (
             run is None
@@ -297,32 +289,8 @@ class RunService:
             raise InvalidToken(f"run {run_id}")
         status = RunStatus(run.status)
         if status in TERMINAL:
-            ended = run.ended_at
-            if ended is not None and ended.tzinfo is None:
-                ended = ended.replace(tzinfo=UTC)  # SQLite returns naive timestamps
-            recent = ended_within is not None and ended is not None and self.clock() - ended < ended_within
-            if status not in ended_ok or not recent:
-                raise InvalidTransition(status, status)
+            raise InvalidTransition(status, status)
         return run
-
-    def replayed_claim(self, run_id: int, token: str) -> int | None:
-        """For a repeated `/next` whose reply was lost: the run of the DONE run `run_id`'s work item that now holds
-        `token`, while that run has not started a stage. Else None."""
-        done = self.session.get(Run, run_id)
-        if done is None or done.status != RunStatus.DONE or done.worker_token_hash:
-            return None
-        claimed = self.session.scalar(
-            select(Run)
-            .join(Job, Run.job_id == Job.id)
-            .where(
-                Job.work_item_id == done.job.work_item_id,
-                Run.worker_token_hash == _token_hash(token),
-                Run.status == RunStatus.RUNNING,
-            )
-        )
-        if claimed is None or claimed.stage_results:
-            return None
-        return claimed.id
 
     def heartbeat(self, run_id: int) -> None:
         self.get_run(run_id).heartbeat_at = self.clock()

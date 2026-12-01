@@ -8,11 +8,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.main import create_app
+from app.api.worker_api import WorkerApi
 from app.core.runs import RunService
 from app.core.settings import Settings
 from app.db.models import Artifact
 from app.db.session import session_scope
-from app.launcher.inprocess_client import InProcessControlPlaneClient
 from sdlc_contract.states import RunStatus
 from tests.api.conftest import make_repo
 
@@ -38,7 +38,7 @@ def test_artifact_latest_and_version(
     work_client: TestClient, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> None:
     rid = _run(work_client, session_factory)
-    store = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "work" / "artifacts")
+    store = WorkerApi(session_factory, artifact_dir=tmp_path / "work" / "artifacts")
     store.put_artifact(rid, "plan.json", b'{"v": 1}')
     store.put_artifact(rid, "plan.json", b'{"v": 2}')
     listed = work_client.get(f"/api/runs/{rid}/artifacts").json()

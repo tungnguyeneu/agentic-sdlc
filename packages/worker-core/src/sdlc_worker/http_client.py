@@ -5,7 +5,6 @@ redacted before they leave the worker (architecture §12.2). Only connection err
 server) are retried: a state change is never sent twice.
 """
 
-import copy
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -19,6 +18,7 @@ from sdlc_contract.errors import RunEnded
 from sdlc_contract.human import HumanReply, HumanRequest
 from sdlc_contract.mailbox import MailMessage, MessageType
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_contract.version import CONTRACT_HEADER, CONTRACT_VERSION
 from sdlc_contract.wire import job_from_json, mail_from_json, reply_from_json, report_to_json, request_to_json
 from sdlc_worker.gates.secrets import MIN_SECRET_LENGTH
 
@@ -61,8 +61,8 @@ class HttpControlPlaneClient:
             raise ValueError(f"run token file is empty: {token_file}")
         self._owned = http is None
         self._http = http or httpx.Client(base_url=base_url.rstrip("/"), timeout=60)
-        self._prefix = f"/internal/runs/{run_id}"
-        self._headers = {"Authorization": f"Bearer {token}"}
+        self._prefix = f"/internal/v1/runs/{run_id}"
+        self._headers = {"Authorization": f"Bearer {token}", CONTRACT_HEADER: str(CONTRACT_VERSION)}
         self._secrets = [s for s in (*secret_values, token) if len(s) >= MIN_SECRET_LENGTH]
         self._sleep = sleep
         self._buffer: list[dict[str, Any]] = []
@@ -172,34 +172,6 @@ class HttpControlPlaneClient:
     def set_paused(self, run_id: int, paused: bool) -> None:
         self._flush()
         self._request("POST", "/pause", json={"paused": paused})
-
-    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
-        self._flush()
-        wait = min(max(wait_s, 0.0), MAX_WAIT_S)
-        for attempt in range(len(BACKOFF_S) + 1):
-            try:
-                found = self._long_poll("POST", "/next", wait, json={"wait": wait}).json()["run_id"]
-            except RunEnded:
-                return None  # the control plane is going away: the idle worker ends
-            except (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError):
-                if attempt == len(BACKOFF_S):
-                    raise
-                # The reply was lost; the control plane may have claimed a run for this token. Asking again returns
-                # that run (until it starts a stage), so it is not left RUNNING without a worker.
-                wait = 0.0
-                self._sleep(BACKOFF_S[attempt])
-                continue
-            return None if found is None else int(found)
-        raise AssertionError("unreachable")
-
-    def for_run(self, run_id: int) -> "HttpControlPlaneClient":
-        """A client for the run `next_run` claimed: the same token (the control plane moved it) and connection."""
-        self._flush()
-        other = copy.copy(self)
-        other._owned = False  # the connection stays this client's to close
-        other._prefix = f"/internal/runs/{run_id}"
-        other._buffer, other._first_buffered, other._log_lock = [], None, threading.RLock()
-        return other
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         self._flush()

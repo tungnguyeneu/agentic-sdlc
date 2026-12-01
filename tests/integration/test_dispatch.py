@@ -8,14 +8,24 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.api.main import create_app
 from app.core.settings import Settings
 from app.db.models import AuditEvent
 from app.db.session import make_engine, make_session_factory, session_scope
+from sdlc_worker.settings import WorkerSettings
+from sdlc_worker.wiring import build_worker
+from tests.integration.harness import app_with_threads
 from tests.launcher.helpers import remote_url
 from tests.worker_core.workspace.gitrepo import run_git
 
 TERMINAL = ("DONE", "FAILED", "CANCELLED", "INTERRUPTED", "PARKED", "ESCALATED")
+
+
+def _app(settings: Settings) -> TestClient:
+    """The control plane with the dispatcher on; runs go to the real worker in threads, over HTTP."""
+    factory = make_session_factory(make_engine(settings.database_url))
+    worker = build_worker(WorkerSettings(work_dir=settings.work_dir))
+    client, _ = app_with_threads(settings, factory, worker)
+    return client
 
 
 def _wait(
@@ -48,7 +58,7 @@ def _run_to_done(url: str, tmp: Path) -> None:
     branch and ends DONE (no Git API token: no PR is opened)."""
     settings = Settings(_env_file=None, database_url=url, dispatch_interval_s=0.05, work_dir=tmp / "work")
     remote = remote_url(tmp)
-    with TestClient(create_app(settings)) as client:
+    with _app(settings) as client:
         repo = client.post("/api/repositories", json={"name": "sample", "url": remote}).json()
         run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
         seen: set[int] = set()
@@ -89,7 +99,7 @@ def test_pending_run_parks_after_expiry(sqlite_url: str, tmp_path: Path) -> None
         work_dir=tmp_path / "work",
         approval_expiry_h=0.0001,  # 0.36 s
     )
-    with TestClient(create_app(settings)) as client:
+    with _app(settings) as client:
         repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp_path)}).json()
         run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
         body = _wait(client, run["id"], lambda b: b["status"] == "PARKED")
@@ -113,11 +123,11 @@ def test_shutdown_releases_waiting_worker(sqlite_url: str, tmp_path: Path) -> No
     import threading
 
     settings = Settings(_env_file=None, database_url=sqlite_url, dispatch_interval_s=0.05, work_dir=tmp_path / "work")
-    with TestClient(create_app(settings)) as client:
+    with _app(settings) as client:
         repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp_path)}).json()
         run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
         _wait(client, run["id"], lambda b: b["status"] == "AWAITING_APPROVAL")
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(t.name.startswith("worker") for t in threading.enumerate()):
+    while time.monotonic() < deadline and any(t.name.startswith("test-worker") for t in threading.enumerate()):
         time.sleep(0.05)
-    assert not [t.name for t in threading.enumerate() if t.name.startswith("worker")]
+    assert not [t.name for t in threading.enumerate() if t.name.startswith("test-worker")]

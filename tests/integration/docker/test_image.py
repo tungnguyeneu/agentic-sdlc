@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.docker.conftest import run_in
+from tests.integration.docker.conftest import run_in
 
 pytestmark = pytest.mark.docker
 

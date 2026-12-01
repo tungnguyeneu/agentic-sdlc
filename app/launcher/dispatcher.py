@@ -11,7 +11,7 @@ from app.core.approvals import ApprovalService
 from app.core.queue import claim_next_run, recover_on_startup, recover_stale
 from app.db.session import session_scope
 from app.launcher.base import RunLauncher
-from app.launcher.inprocess import fail_if_not_terminal
+from app.launcher.common import fail_if_not_terminal
 from sdlc_contract.clock import utcnow
 
 logger = logging.getLogger(__name__)

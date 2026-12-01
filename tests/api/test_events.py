@@ -10,15 +10,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.routes.events import run_event_stream
+from app.api.worker_api import WorkerApi
 from app.core.runs import RunService
 from app.db.session import session_scope
-from app.launcher.inprocess_client import InProcessControlPlaneClient
 from sdlc_contract.states import RunStatus, Stage
 from tests.launcher.helpers import claimed_run
 
 
 def _log(factory: sessionmaker[Session], rid: int, *texts: str) -> None:
-    client = InProcessControlPlaneClient(factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(factory, artifact_dir=Path("/nonexistent"))
     for text in texts:
         client.log(rid, Stage.PLAN, "info", text)
 

@@ -16,13 +16,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.main import create_app
 from app.core.settings import Settings
-from app.launcher.inprocess import client_factory, publisher, run_inline
 from sdlc_contract.client import StageReport
 from sdlc_contract.states import RunStatus, Stage
 from sdlc_worker.human import HumanLoop
 from sdlc_worker.pipeline import StageContext, run_worker
+from sdlc_worker.wiring import publisher
 from sdlc_worker.workspaces import local_workspace_factory
-from tests.e2e.test_gitea_e2e import OWNER, REPO, _clean, _pending, gitea, settings  # noqa: F401
+from tests.integration.e2e.test_gitea_e2e import OWNER, REPO, _clean, _pending, gitea, settings  # noqa: F401
+from tests.integration.harness import run_over_http
 from tests.worker_core.worker.test_gate_loop import ScriptedGates
 
 pytestmark = pytest.mark.gitea
@@ -59,7 +60,6 @@ def test_follow_up_and_mailbox_on_gitea(
     session_factory: sessionmaker[Session],
 ) -> None:
     url = f"{settings.git_base_url.rstrip('/')}/{OWNER}/{REPO}.git"
-    artifact_dir = settings.work_dir / "artifacts"
     worker_fn = functools.partial(
         run_worker,
         workspace_factory=local_workspace_factory(
@@ -70,12 +70,11 @@ def test_follow_up_and_mailbox_on_gitea(
         human=HumanLoop(poll_s=1),
         publisher=publisher(settings),
     )
-    make_client = client_factory(settings, session_factory, artifact_dir)
-
-    def run(run_id: int) -> RunStatus:
-        return run_inline(run_id, session_factory, worker_fn, artifact_dir=artifact_dir, make_client=make_client)
-
     with TestClient(create_app(settings, session_factory)) as api:
+
+        def run(run_id: int) -> RunStatus:
+            return run_over_http(run_id, session_factory, settings.work_dir, worker_fn, api=api)
+
         repo = api.post("/api/repositories", json={"name": REPO, "url": url, "autonomy_level": "standard"}).json()
         first = api.post("/api/runs", json={"repository_id": repo["id"], "request_text": REQUEST}).json()
         wi = first["work_item_id"]

@@ -289,9 +289,6 @@ class _FlaggingClient:
     def set_paused(self, run_id: int, paused: bool) -> None:
         self.inner.set_paused(run_id, paused)
 
-    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
-        return self.inner.next_run(run_id, wait_s=wait_s)
-
 
 def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()

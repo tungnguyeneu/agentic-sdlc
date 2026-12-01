@@ -5,98 +5,20 @@ from pathlib import Path
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.worker_api import WorkerApi
 from app.core.runs import RunService
-from app.core.settings import Settings
-from app.db.models import ApprovalRequest, Artifact
+from app.db.models import Artifact
 from app.db.session import session_scope
-from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
-from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import PullRequest
-from sdlc_contract.client import ControlPlaneClient
 from sdlc_contract.states import InvalidTransition, RunStatus
-from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
-from tests.worker_core.workspace.gitrepo import SAMPLE_FILES, make_remote
-
-
-def test_inline_run_reaches_done(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    rid = queue_run(session_factory, remote_url(tmp_path))
-    assert (
-        run_inline(rid, session_factory, real_worker(tmp_path), artifact_dir=tmp_path / "artifacts") is RunStatus.DONE
-    )
-    run = load(session_factory, rid)
-    assert run.status == RunStatus.DONE
-    assert len(run.stage_results) == 9
-    assert {r.status for r in run.stage_results} == {"passed"}
-    assert all(r.checkpoint_sha is not None and len(r.checkpoint_sha) == 40 for r in run.stage_results)
-    assert run.current_stage is None
-    assert run.job.status == "DONE"
-
-
-def test_launcher_runs_in_thread(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    rid = claimed_run(session_factory, remote_url(tmp_path))
-    launcher = InProcessLauncher(
-        session_factory, max_parallel=2, worker_fn=real_worker(tmp_path), artifact_dir=tmp_path / "artifacts"
-    )
-    launcher.launch(rid)
-    launcher.shutdown(wait=True)
-    assert load(session_factory, rid).status == RunStatus.DONE
-
-
-def _crash(run_id: int, client: ControlPlaneClient) -> RunStatus:
-    raise RuntimeError("kaboom")
-
-
-def test_launcher_marks_crashed_worker_failed(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    rid = claimed_run(session_factory)
-    launcher = InProcessLauncher(session_factory, max_parallel=1, worker_fn=_crash, artifact_dir=tmp_path / "artifacts")
-    launcher.launch(rid)
-    launcher.shutdown(wait=True)
-    run = load(session_factory, rid)
-    assert run.status == RunStatus.FAILED
-    assert run.error == "RuntimeError: kaboom"
-
-
-def test_launcher_fails_a_worker_that_crashed_while_paused(
-    session_factory: sessionmaker[Session], tmp_path: Path
-) -> None:
-    def pause_then_crash(run_id: int, client: ControlPlaneClient) -> RunStatus:
-        client.set_paused(run_id, True)
-        raise RuntimeError("kaboom while paused")
-
-    rid = claimed_run(session_factory)
-    launcher = InProcessLauncher(
-        session_factory, max_parallel=1, worker_fn=pause_then_crash, artifact_dir=tmp_path / "artifacts"
-    )
-    launcher.launch(rid)
-    launcher.shutdown(wait=True)
-    run = load(session_factory, rid)
-    assert run.status == RunStatus.FAILED
-    assert run.error == "RuntimeError: kaboom while paused"
-
-
-def test_launcher_capacity(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    release = threading.Event()
-
-    def blocking(run_id: int, client: ControlPlaneClient) -> RunStatus:
-        release.wait(5)
-        return RunStatus.DONE
-
-    launcher = InProcessLauncher(
-        session_factory, max_parallel=1, worker_fn=blocking, artifact_dir=tmp_path / "artifacts"
-    )
-    assert launcher.has_capacity()
-    launcher.launch(1)
-    assert not launcher.has_capacity()
-    release.set()
-    launcher.shutdown(wait=True)
-    assert launcher.has_capacity()
+from tests.launcher.helpers import claimed_run, load, queue_run
 
 
 def test_client_finish_on_cancelled_run_raises(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
     with session_scope(session_factory) as s:
         RunService(s).transition(rid, RunStatus.CANCELLED, actor="me")
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     with pytest.raises(InvalidTransition):
         client.finish_run(rid, RunStatus.DONE)
     assert load(session_factory, rid).status == RunStatus.CANCELLED
@@ -104,7 +26,7 @@ def test_client_finish_on_cancelled_run_raises(session_factory: sessionmaker[Ses
 
 def test_put_artifact_and_finish_validation(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    client = WorkerApi(session_factory, artifact_dir=tmp_path / "artifacts")
     client.put_artifact(rid, "feedback-1.md", b"# Feedback 1\n")
     path = tmp_path / "artifacts" / str(rid) / "feedback-1.md"
     assert path.read_bytes() == b"# Feedback 1\n"
@@ -121,51 +43,9 @@ def test_put_artifact_and_finish_validation(session_factory: sessionmaker[Sessio
     assert load(session_factory, rid).status == RunStatus.RUNNING
 
 
-def test_escalated_run_state(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    rid = queue_run(session_factory)
-
-    def escalate(run_id: int, client: ControlPlaneClient) -> RunStatus:
-        client.finish_run(run_id, RunStatus.ESCALATED, error="style: 1 violation(s)")
-        return RunStatus.ESCALATED
-
-    assert run_inline(rid, session_factory, escalate, artifact_dir=tmp_path / "a") is RunStatus.ESCALATED
-    run = load(session_factory, rid)
-    assert (run.status, run.job.status, run.error) == (RunStatus.ESCALATED, "ESCALATED", "style: 1 violation(s)")
-
-
-def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    """Without gradlew the build gate fails until the retry cap escalates the run; the worker waits for a human,
-    who aborts it."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    from app.core.approvals import ApprovalService
-    from sdlc_contract.human import Decision, HumanDecision, RequestStatus
-
-    rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES), autonomy="autonomous")
-    settings = Settings(_env_file=None, work_dir=tmp_path / "work")
-    with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(
-            run_inline, rid, session_factory, default_worker_fn(settings), artifact_dir=tmp_path / "work" / "artifacts"
-        )
-        pending = _wait_for_pending(session_factory, rid)
-        with session_scope(session_factory) as s:
-            assert (pending.kind, pending.payload["summary"]) == ("escalation", "build wrapper missing: gradlew")
-            ApprovalService(s).decide(pending.id, HumanDecision(Decision.ABORT), actor="me")
-        status = future.result(timeout=30)
-    assert status is RunStatus.CANCELLED
-    run = load(session_factory, rid)
-    assert run.error == "abort by me"
-    with session_scope(session_factory) as s:
-        assert ApprovalService(s).list(RequestStatus.PENDING, rid, 10) == []
-    builds = [r for r in run.stage_results if r.stage == "build"]
-    assert [r.status for r in builds] == ["failed"] * 4
-    feedback = sorted(p.name for p in (tmp_path / "work" / "artifacts" / str(rid)).iterdir())
-    assert feedback == ["feedback-1.md", "feedback-2.md", "feedback-3.md", "feedback-4.md"]
-
-
 def test_put_artifact_versions(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    client = WorkerApi(session_factory, artifact_dir=tmp_path / "artifacts")
     assert client.put_artifact(rid, "plan.json", b"{}") == 1
     assert client.put_artifact(rid, "plan.json", b'{"v": 2}') == 2
     assert client.put_artifact(rid, "other.md", b"x") == 1
@@ -179,7 +59,7 @@ def test_put_artifact_versions(session_factory: sessionmaker[Session], tmp_path:
 
 def test_get_job_carries_autonomy(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     assert client.get_job(rid).autonomy == "supervised"
     with session_scope(session_factory) as s:
         RunService(s).get_run(rid).job.work_item.repository.autonomy_level = "autonomous"
@@ -194,7 +74,7 @@ def test_inprocess_request_and_reply(session_factory: sessionmaker[Session]) -> 
     from sdlc_contract.states import Stage
 
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     request = HumanRequest(RequestKind.PLAN, Stage.PLAN, "plan", (Decision.APPROVE,))
     req_id = client.request_human(rid, request)
     assert load(session_factory, rid).status == RunStatus.AWAITING_APPROVAL
@@ -229,7 +109,7 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
     on_host = queue_run(session_factory, url="http://localhost:3000/sdlc/r.git")
     with session_scope(session_factory) as s:
         RunService(s).transition(on_host, RunStatus.RUNNING, actor="system")
-    client = InProcessControlPlaneClient(
+    client = WorkerApi(
         session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
     )
     # A repository outside the configured Git host gets no PR (like no API token), never an error after the push.
@@ -240,9 +120,9 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
     with session_scope(session_factory) as s:
         run = RunService(s).get_run(on_host)
         assert (run.status, run.job.work_item.pr_url) == (RunStatus.PR_OPEN, "http://localhost:3000/sdlc/r/pulls/5")
-    no_scm = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    no_scm = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     assert no_scm.open_pr(off_host, title="t", body="b") is None
-    sneaky = InProcessControlPlaneClient(
+    sneaky = WorkerApi(
         session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000"
     )
     with session_scope(session_factory) as s:
@@ -251,29 +131,12 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
     assert len(scm.calls) == 1
 
 
-def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: float = 30) -> "ApprovalRequest":
-    import time
-
-    from app.core.approvals import ApprovalService
-    from sdlc_contract.human import RequestStatus
-
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        with session_scope(factory) as s:
-            rows = ApprovalService(s).list(RequestStatus.PENDING, run_id, 1)
-            if rows:
-                s.expunge(rows[0])
-                return rows[0]
-        time.sleep(0.05)
-    raise AssertionError(f"no pending request for run {run_id}")
-
-
 def test_log_writes_row(session_factory: sessionmaker[Session]) -> None:
     from app.db.models import LogLine
     from sdlc_contract.states import Stage
 
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     client.log(rid, Stage.PLAN, "INFO", "x" * 5000)
     client.log(rid, None, "warning", "no stage")
     with session_scope(session_factory) as s:
@@ -283,7 +146,7 @@ def test_log_writes_row(session_factory: sessionmaker[Session]) -> None:
 
 def test_get_job_carries_kind(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     assert client.get_job(rid).kind == "initial"
     with session_scope(session_factory) as s:
         service = RunService(s)
@@ -299,7 +162,7 @@ def test_follow_up_job_carries_earlier_jobs(session_factory: sessionmaker[Sessio
     import json
 
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")
+    client = WorkerApi(session_factory, artifact_dir=tmp_path / "artifacts")
     assert client.get_job(rid).previous == ""
     review = {
         "summary": "Clean change.",
@@ -337,7 +200,7 @@ def test_messages_long_poll_and_settle(session_factory: sessionmaker[Session]) -
     from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     assert client.messages(rid, types=frozenset(MessageType)) == []
     threading.Timer(0.3, lambda: _post(session_factory, rid, "info", "use UTC")).start()
     (mail,) = client.messages(rid, types=frozenset({MessageType.INFO}), wait_s=2)
@@ -356,7 +219,7 @@ def test_messages_wait_ends_when_stopping(session_factory: sessionmaker[Session]
 
     rid = claimed_run(session_factory)
     stop = threading.Event()
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"), stop=stop)
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"), stop=stop)
     threading.Timer(0.2, stop.set).start()
     with pytest.raises(RunEnded):
         client.messages(rid, types=frozenset({MessageType.RESUME}), wait_s=10)
@@ -369,7 +232,7 @@ def test_paused_worker_notices_its_run_ended(session_factory: sessionmaker[Sessi
     from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     client.set_paused(rid, True)
 
     def sweep() -> None:
@@ -387,7 +250,7 @@ def test_paused_worker_notices_its_run_ended(session_factory: sessionmaker[Sessi
 
 def test_set_paused(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     client.set_paused(rid, True)
     assert load(session_factory, rid).status == RunStatus.PAUSED
     client.set_paused(rid, False)
@@ -396,37 +259,10 @@ def test_set_paused(session_factory: sessionmaker[Session]) -> None:
 
 def test_finish_run_cancelled(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client = WorkerApi(session_factory, artifact_dir=Path("/nonexistent"))
     client.finish_run(rid, RunStatus.CANCELLED, "cancelled by me")
     run = load(session_factory, rid)
     assert (run.status, run.error) == (RunStatus.CANCELLED, "cancelled by me")
-
-
-def test_next_run_claims_same_work_item(session_factory: sessionmaker[Session]) -> None:
-    rid = claimed_run(session_factory)
-    other = queue_run(session_factory, "file:///other.git")  # another work item: never taken
-    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
-    with session_scope(session_factory) as s:
-        service = RunService(s)
-        service.issue_worker_token(rid)
-        service.transition(rid, RunStatus.DONE, actor="worker")
-        wi = service.get_run(rid).job.work_item_id
-    assert client.next_run(rid, wait_s=0.3) is None
-
-    def follow() -> None:
-        with session_scope(session_factory) as s:
-            RunService(s).create_follow_up(wi, request_text="more", actor="me")
-
-    threading.Timer(0.3, follow).start()
-    new = client.next_run(rid, wait_s=3)
-    assert new is not None and new != other
-    with session_scope(session_factory) as s:
-        service = RunService(s)
-        old_run, new_run = service.get_run(rid), service.get_run(new)
-        assert new_run.status == RunStatus.RUNNING and new_run.job.work_item_id == wi
-        assert new_run.worker_token_hash is not None
-        assert old_run.worker_token_hash is None  # the token moved: one live run per token
-    assert load(session_factory, other).status == RunStatus.QUEUED
 
 
 def _two_jobs(factory: sessionmaker[Session]) -> tuple[int, int]:
@@ -442,7 +278,7 @@ def test_open_pr_composes_job_sections(session_factory: sessionmaker[Session]) -
 
     scm = _FakeScm()
     first, _ = _two_jobs(session_factory)
-    client = InProcessControlPlaneClient(
+    client = WorkerApi(
         session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
     )
     client.open_pr(first, title="Add greeting", body="first section")
@@ -471,7 +307,7 @@ def test_open_pr_keeps_the_text_of_a_pr_opened_before_job_sections(
 
     scm = _FakeScm()
     first, _ = _two_jobs(session_factory)
-    client = InProcessControlPlaneClient(
+    client = WorkerApi(
         session_factory, artifact_dir=tmp_path / "artifacts", scm=lambda: scm, git_base_url="http://localhost:3000/"
     )
     client.put_artifact(first, "pr.md", b"# Old title\n\nan older draft")
@@ -496,7 +332,7 @@ def test_open_pr_keeps_the_text_of_a_pr_opened_before_job_sections(
 def test_pr_body_cap_keeps_newest(session_factory: sessionmaker[Session]) -> None:
     scm = _FakeScm()
     first, _ = _two_jobs(session_factory)
-    client = InProcessControlPlaneClient(
+    client = WorkerApi(
         session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
     )
     client.open_pr(first, title="t1", body="A" * 35_000)
