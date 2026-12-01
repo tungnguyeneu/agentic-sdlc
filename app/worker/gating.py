@@ -75,7 +75,7 @@ def sonar_lock_path(work_dir: Path, sonar_url: str, project_key: str) -> Path:
 def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: Path) -> GateResult:
     assert settings.sonar_url is not None
     token_file = settings.sonar_token_file
-    token = read_secret_file(token_file)  # raises when missing or empty: a stage error
+    token = read_secret_file(token_file, "Sonar token file")  # raises when missing or empty: a stage error
     assert token_file is not None
     gate_ctx = _gate_context(pack, ctx, "build", work_dir=work_dir, java_home=settings.java_home)
     project_key = ctx.repo_config.sonar.project_key or default_project_key(ctx.job.repository_url)
@@ -179,7 +179,7 @@ def make_runner_factory(
             raise ValueError("SDLC_LLM_MODEL is not set")
         return OpenHandsRunner(
             llm_model=settings.llm_model,
-            api_key=read_secret_file(settings.llm_api_key_file),
+            api_key=read_secret_file(settings.llm_api_key_file, "LLM key file"),
             base_url=settings.llm_base_url,
             command_env=command_env(pack, ctx, work_dir=work_dir, java_home=settings.java_home),
             command_timeout_s=settings.build_timeout_s,
@@ -202,7 +202,7 @@ def make_triage(settings: Settings) -> TriageFn | None:
         per_mtok = 1_000_000
         llm = LLM(
             model=model,
-            api_key=read_secret_file(settings.llm_api_key_file),
+            api_key=read_secret_file(settings.llm_api_key_file, "LLM key file"),
             base_url=settings.llm_base_url,
             usage_id="sdlc-triage",
             input_cost_per_token=None

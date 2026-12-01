@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +21,10 @@ class Settings(BaseSettings):
     git_author_name: str = "sdlc-bot"
     git_author_email: str = "sdlc-bot@localhost"
     git_base_url: str = "http://localhost:3000"
-    git_api_token: SecretStr | None = None  # control plane only: PR creation (dev: from .env)
+    git_username: str = "sdlc-bot"  # the user the push token belongs to
+    git_token_file: Path | None = None  # worker: the bot's push token lives in this file
+    git_api_token_file: Path | None = None  # control plane only: PR creation; None: no PR is opened
+    approval_expiry_h: float = Field(24, gt=0)  # a pending human request parks the run after this many hours
     java_home: Path | None = None  # JDK for gate commands; None: the JDK on PATH
     build_timeout_s: float = 1800
     llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset
@@ -43,6 +46,8 @@ class Settings(BaseSettings):
         "llm_output_cost_per_mtok",
         "sonar_url",
         "sonar_token_file",
+        "git_token_file",
+        "git_api_token_file",
         mode="before",
     )
     @classmethod

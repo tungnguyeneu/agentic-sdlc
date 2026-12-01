@@ -96,16 +96,20 @@ docker compose -f dev/compose.yaml ps
 ```
 
 ### 4.2 Gitea
-1. Create the admin user:
-   `docker compose -f dev/compose.yaml exec -u git gitea gitea admin user create --admin --username admin --password <pw> --email admin@localhost`
-2. Log in at `http://localhost:3000` as admin.
-3. Create an organisation `sdlc` and a repository `sdlc/spring-sample`; push `samples/spring-sample/` to it
-   (default branch `main`).
-4. Create a bot user `sdlc-bot`. Give it **write** access to the target repositories only (collaborator or team).
-5. Branch protection on `main` (and `release/*` later): `sdlc-bot` must **not** be allowed to push.
-   Runs push only to `agent/*` branches.
-6. As `sdlc-bot`, create an access token with repository read/write scope. Put it in `.env` (`SDLC_GIT_TOKEN`).
-7. As admin (or a second user), create an API token for the control plane to open PRs (`SDLC_GIT_API_TOKEN`).
+Run `uv run python dev/gitea_setup.py` once the services are up. It is safe to run again: it does only what is missing
+and prints `nothing to do` when everything exists. It creates:
+- the admin `sdlc-admin` (random password, saved to `~/.config/agentic-sdlc/gitea-admin.password`);
+- the private org `sdlc` and the private repository `sdlc/spring-sample`, with `samples/spring-sample/` pushed as
+  `main`;
+- the bot `sdlc-bot` with **write** access to that repository (its password is random and never stored);
+- branch protection on `main`: only `sdlc-admin` may push. Runs push only to `agent/*` branches;
+- two `write:repository` tokens: `gitea-bot.token` (sdlc-bot; the worker pushes with it) and `gitea-api.token`
+  (sdlc-admin; the control plane opens PRs with it).
+
+Every file in `~/.config/agentic-sdlc/` is mode `0600`, and the script never prints a secret. Log in at
+`http://localhost:3000` as `sdlc-admin` with the saved password to review and merge PRs.
+
+Real-Gitea test (opt-in): `SDLC_GITEA_TESTS=1 uv run pytest -m gitea`.
 
 ### 4.3 SonarQube
 1. Open `http://127.0.0.1:9000` and change the `admin` / `admin` password. Keep the new one in a file readable only by
@@ -151,8 +155,10 @@ Copy `.env.example` to `.env` (git-ignored) and fill it in. Planned variables:
 ```
 SDLC_DATABASE_URL=postgresql+psycopg://sdlc:sdlc@localhost:5432/sdlc
 SDLC_GIT_BASE_URL=http://localhost:3000
-SDLC_GIT_TOKEN=...            # sdlc-bot, push to agent/* branches
-SDLC_GIT_API_TOKEN=...        # control plane, PR creation
+SDLC_GIT_USERNAME=sdlc-bot
+SDLC_GIT_TOKEN_FILE=~/.config/agentic-sdlc/gitea-bot.token      # worker push token file, never the token
+SDLC_GIT_API_TOKEN_FILE=~/.config/agentic-sdlc/gitea-api.token  # control plane PR token file
+SDLC_APPROVAL_EXPIRY_H=24     # pending human requests park the run after this many hours
 SDLC_SONAR_URL=http://127.0.0.1:9000
 SDLC_SONAR_EDITION=community   # community | enterprise
 SDLC_SONAR_TOKEN_FILE=...     # path to the token file, never the token
@@ -161,7 +167,7 @@ SDLC_LLM_BASE_URL=...
 SDLC_LLM_API_KEY_FILE=...     # path to the key file, never the key
 SDLC_LOCAL_USER=me            # name recorded in audit (no login in V1)
 ```
-In dev the control plane reads secrets from `.env`. In the worker container (M8) they are mounted as files under
+Secrets are never in `.env`: it holds only the paths of the secret files. In the worker container (M8) they are mounted as files under
 `/run/secrets/` (architecture §12.2), never passed as environment variables.
 
 ## 5. Run

@@ -9,12 +9,12 @@ class SecretFileError(ValueError):
     pass
 
 
-def read_secret_file(path: Path | None) -> SecretStr:
+def read_secret_file(path: Path | None, label: str = "secret file") -> SecretStr:
     """The file's content without surrounding whitespace. The error names the path, never the content."""
     try:
         value = path.read_text().strip() if path is not None else ""
     except OSError:
         value = ""
     if not value:
-        raise SecretFileError(f"LLM key file missing or empty: {path}")
+        raise SecretFileError(f"{label} missing or empty: {path}")
     return SecretStr(value)

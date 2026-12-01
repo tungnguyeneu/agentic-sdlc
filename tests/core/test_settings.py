@@ -75,3 +75,19 @@ def test_settings_sonar_blank_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (s.sonar_url, s.sonar_token_file) == (None, None)
     monkeypatch.setenv("SDLC_SONAR_EDITION", "enterprise")
     assert Settings(_env_file=None).sonar_edition == "enterprise"
+
+
+def test_settings_git_files_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("TOKEN_FILE", "API_TOKEN_FILE", "USERNAME"):
+        monkeypatch.delenv(f"SDLC_GIT_{name}", raising=False)
+    monkeypatch.delenv("SDLC_APPROVAL_EXPIRY_H", raising=False)
+    s = Settings(_env_file=None)
+    assert (s.git_token_file, s.git_api_token_file, s.git_username, s.approval_expiry_h) == (None, None, "sdlc-bot", 24)
+    assert not hasattr(s, "git_api_token")
+    monkeypatch.setenv("SDLC_GIT_TOKEN_FILE", "")
+    monkeypatch.setenv("SDLC_GIT_API_TOKEN_FILE", " ")
+    s = Settings(_env_file=None)
+    assert (s.git_token_file, s.git_api_token_file) == (None, None)
+    monkeypatch.setenv("SDLC_APPROVAL_EXPIRY_H", "0")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
