@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 CONTAINER_WORK = "/work"
 # exec: JVM native libraries and the Sonar scanner's runtimes are unpacked to and run from /tmp (HOME is there too).
+LOG_TAIL_LINES = 50  # of a failed worker, in its run error
+LOG_TAIL_CHARS = 2000
 TMPFS = "/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777"
 # Secret files the worker may read, by mount name. The Git API token (PR creation) is control-plane only: never here.
 WORKER_SECRETS = {
@@ -60,6 +62,13 @@ def repo_key(repository_url: str) -> str:
     return hashlib.sha256(repository_url.encode()).hexdigest()[:16]
 
 
+def instance_label(settings: Settings) -> str:
+    """The label that marks this control plane's worker containers (its work dir and URL), so the startup cleanup
+    never touches the containers of another control plane on the same host."""
+    key = f"{settings.work_dir.resolve()}|{settings.control_plane_url}"
+    return f"agentic-sdlc.instance={hashlib.sha256(key.encode()).hexdigest()[:12]}"
+
+
 def docker_run_argv(
     run_id: int,
     settings: Settings,
@@ -81,6 +90,8 @@ def docker_run_argv(
         container_name(run_id),
         "--label",
         f"agentic-sdlc.run={run_id}",
+        "--label",
+        instance_label(settings),
         "--user",
         f"{uid}:{gid}",
         "--init",
@@ -234,7 +245,9 @@ class DockerLauncher:
                 logger.info("worker container %s stopped at shutdown; the run is interrupted at startup", name)
             elif code != 0:
                 logger.error("worker container %s exited with code %s", name, code)
-                fail_if_not_terminal(self._factory, run_id, f"worker container exited with code {code}")
+                tail = self._logs_tail(name)
+                error = f"worker container exited with code {code}" + (f": {tail}" if tail else "")
+                fail_if_not_terminal(self._factory, run_id, error)
             if not self.keep_containers:
                 self._docker("rm", "-f", name)
         except Exception:
@@ -245,19 +258,40 @@ class DockerLauncher:
             with self._lock:
                 self._running.pop(run_id, None)
 
-    def reconcile(self) -> list[str]:
-        """At startup: remove worker containers and secrets dirs a previous control plane left behind (a hard crash).
-        Their runs are INTERRUPTED by the startup sweep. Never raises."""
+    def _logs_tail(self, name: str) -> str:
+        """The end of a failed worker's output (the worker redacts secrets in what it prints): the reason the run
+        failed, for example a contract version mismatch, before `docker rm` drops the logs."""
         try:
-            listed = self._docker("ps", "-aq", "--filter", "label=agentic-sdlc.run")
+            result = self._docker("logs", "--tail", str(LOG_TAIL_LINES), name)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        text = (result.stdout or "") + (result.stderr or "")
+        return text[-LOG_TAIL_CHARS:].strip()
+
+    def reconcile(self) -> list[str]:
+        """At startup: remove the worker containers this control plane left behind (a hard crash) and their secrets
+        dirs. Their runs are INTERRUPTED by the startup sweep. Only containers with this control plane's instance
+        label: never another control plane's. Never raises."""
+        try:
+            listed = self._docker(
+                "ps",
+                "-a",
+                "--filter",
+                f"label={instance_label(self._settings)}",
+                "--format",
+                '{{.ID}} {{.Label "agentic-sdlc.run"}}',
+            )
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("docker not available: no orphan containers removed")
             return []
-        ids = listed.stdout.split() if listed.returncode == 0 else []
+        rows = [line.split() for line in listed.stdout.splitlines()] if listed.returncode == 0 else []
+        ids = [row[0] for row in rows if row]
         if ids:
             logger.warning("removing %d orphan worker container(s)", len(ids))
             self._docker_quietly("rm", "-f", *ids)
-        shutil.rmtree(self._settings.work_dir / "secrets", ignore_errors=True)
+        for row in rows:
+            if len(row) == 2 and row[1].isdigit():
+                shutil.rmtree(self._settings.work_dir / "secrets" / row[1], ignore_errors=True)
         return ids
 
     def shutdown(self, wait: bool) -> None:

@@ -29,6 +29,13 @@ def migrate(url: str) -> None:
     command.upgrade(cfg, "head")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_work_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never the developer's work dir: a live control plane keeps run secrets there, and the docker launcher's
+    startup cleanup acts on it (tests/test_isolation.py)."""
+    monkeypatch.setenv("SDLC_WORK_DIR", str(tmp_path_factory.mktemp("sdlc-work")))
+
+
 @pytest.fixture
 def sqlite_url(tmp_path: Path) -> str:
     url = f"sqlite:///{tmp_path / 'test.db'}"

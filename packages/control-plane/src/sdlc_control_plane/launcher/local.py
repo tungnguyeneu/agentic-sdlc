@@ -22,12 +22,11 @@ from sdlc_control_plane.core.runs import RunService
 from sdlc_control_plane.core.settings import Settings
 from sdlc_control_plane.db.session import session_scope
 from sdlc_control_plane.launcher.common import fail_if_not_terminal
-from sdlc_control_plane.launcher.docker import PASSED_SETTINGS, WORKER_SECRETS, write_private
+from sdlc_control_plane.launcher.docker import LOG_TAIL_CHARS, PASSED_SETTINGS, WORKER_SECRETS, write_private
 
 logger = logging.getLogger(__name__)
 Popen = Callable[..., "subprocess.Popen[bytes]"]
 STOP_GRACE_S = 10.0
-LOG_TAIL_CHARS = 2000
 
 
 def worker_env(settings: Settings, base: dict[str, str] | None = None) -> dict[str, str]:

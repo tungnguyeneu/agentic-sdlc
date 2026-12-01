@@ -15,7 +15,7 @@ from sdlc_control_plane.api.main import create_app
 from sdlc_control_plane.core.runs import RunService
 from sdlc_control_plane.core.settings import Settings
 from sdlc_control_plane.db.session import session_scope
-from sdlc_control_plane.launcher.docker import DockerLauncher
+from sdlc_control_plane.launcher.docker import DockerLauncher, instance_label
 from tests.control_plane.launcher.helpers import claimed_run, load
 
 SECRETS = {
@@ -32,6 +32,7 @@ class FakeDocker:
     def __init__(self, wait_code: str = "0") -> None:
         self.calls: list[list[str]] = []
         self.wait_code = wait_code
+        self.logs = ""
         self.release = threading.Event()
         self.release.set()
 
@@ -42,6 +43,8 @@ class FakeDocker:
             return subprocess.CompletedProcess(argv, 0, stdout=f"{self.wait_code}\n", stderr="")
         if argv[1] == "stop":
             self.release.set()
+        if argv[1] == "logs":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr=self.logs)
         return subprocess.CompletedProcess(argv, 0, stdout="container-id\n", stderr="")
 
     def verbs(self) -> list[str]:
@@ -164,12 +167,17 @@ def test_launch_issues_token_and_writes_file(session_factory: sessionmaker[Sessi
 
 
 def test_container_crash_fails_run(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    docker = FakeDocker(wait_code="137")
+    docker = FakeDocker(wait_code="1")
+    docker.logs = "starting\nworker speaks contract 2; this control plane speaks 1\n"
     launcher, rid = _launch(session_factory, tmp_path, docker)
     launcher.wait_idle(5)
     run = load(session_factory, rid)
-    assert (run.status, run.error) == (RunStatus.FAILED, "worker container exited with code 137")
-    assert ["docker", "rm", "-f", f"sdlc-run-{rid}"] in docker.calls
+    assert run.status == RunStatus.FAILED
+    assert run.error == (
+        "worker container exited with code 1: starting\nworker speaks contract 2; this control plane speaks 1"
+    )
+    logs = docker.calls.index(["docker", "logs", "--tail", "50", f"sdlc-run-{rid}"])
+    assert logs < docker.calls.index(["docker", "rm", "-f", f"sdlc-run-{rid}"])
     assert not (tmp_path / "work" / "secrets" / str(rid)).exists()
     assert launcher.has_capacity()
 
@@ -277,30 +285,49 @@ def test_containers_stopped_at_shutdown_are_not_failed(session_factory: sessionm
     assert load(session_factory, rid).status == RunStatus.RUNNING
 
 
-def test_reconcile_removes_orphans(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    """After a hard crash, containers and secrets dirs from the old process are removed at startup (their runs are
-    INTERRUPTED by the startup sweep)."""
+def test_reconcile_removes_only_this_control_planes_orphans(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """After a hard crash, this control plane's containers and their secrets dirs are removed at startup (their runs
+    are INTERRUPTED by the startup sweep). Containers and secrets of other control planes (another work dir or URL,
+    a test run next to a live one) and of local workers are left alone."""
     calls: list[list[str]] = []
 
     def docker(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(list(argv))
-        out = "abc123\ndef456\n" if argv[1] == "ps" else ""
+        out = "abc123 7\ndef456 9\n" if argv[1] == "ps" else ""
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
-    stale = tmp_path / "work" / "secrets" / "7"
-    stale.mkdir(parents=True)
-    (stale / "run_token").write_text("old")
-    launcher = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=docker, uid=1000, gid=1000)
+    secrets = tmp_path / "work" / "secrets"
+    for rid in ("7", "8"):
+        (secrets / rid).mkdir(parents=True)
+        (secrets / rid / "run_token").write_text("old")
+    settings = _settings(tmp_path)
+    launcher = DockerLauncher(session_factory, settings, max_parallel=1, run=docker, uid=1000, gid=1000)
     assert launcher.reconcile() == ["abc123", "def456"]
-    assert ["docker", "ps", "-aq", "--filter", "label=agentic-sdlc.run"] in calls
+    ps = next(c for c in calls if c[1] == "ps")
+    assert f"label={instance_label(settings)}" in ps
     assert ["docker", "rm", "-f", "abc123", "def456"] in calls
-    assert not stale.exists()
+    assert not (secrets / "7").exists()
+    assert (secrets / "8" / "run_token").exists()  # not a container of this control plane (a local worker)
 
     def no_docker(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError("docker")
 
-    quiet = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=no_docker, uid=1000, gid=1000)
+    quiet = DockerLauncher(session_factory, settings, max_parallel=1, run=no_docker, uid=1000, gid=1000)
     assert quiet.reconcile() == []  # never fails the control plane start
+
+
+def test_containers_carry_the_instance_label(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    launcher, _ = _launch(session_factory, tmp_path, docker)
+    launcher.wait_idle(5)
+    argv = _run_argv(docker)
+    label = instance_label(_settings(tmp_path))
+    assert argv[argv.index(label) - 1] == "--label"
+    other_dir = _settings(tmp_path).model_copy(update={"work_dir": tmp_path / "other"})
+    other_url = _settings(tmp_path, control_plane_url="http://192.168.1.2:8100")
+    assert len({label, instance_label(other_dir), instance_label(other_url)}) == 3
 
 
 def test_idle_reuse_not_passed_to_containers(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
