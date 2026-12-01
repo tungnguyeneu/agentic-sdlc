@@ -13,4 +13,6 @@ export const routes: Routes = [
     path: 'repositories/:id',
     loadComponent: () => import('./repositories/repository-settings').then((m) => m.RepositorySettings),
   },
+  { path: 'approvals', loadComponent: () => import('./approvals/inbox').then((m) => m.Inbox) },
+  { path: 'approvals/:id', loadComponent: () => import('./approvals/approval-page').then((m) => m.ApprovalPage) },
 ];

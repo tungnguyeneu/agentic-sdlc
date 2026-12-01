@@ -1,0 +1,95 @@
+import { DatePipe } from '@angular/common';
+import { Component, OnInit, computed, inject, input, signal, viewChild } from '@angular/core';
+import { Router, RouterLink } from '@angular/router';
+import { Tag } from 'primeng/tag';
+
+import { ApiService, apiError } from '../api/api.service';
+import { ApprovalOut, InlineCommentIn } from '../api/models';
+import { ArtifactViewer } from '../shared/artifact-viewer';
+import { DecisionFormComponent } from './decision-form';
+
+export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
+  plan: 'Plan approval',
+  tests: 'Tests approval',
+  pre_pr: 'Pre-PR approval',
+  question: 'Question from an agent',
+  escalation: 'Escalation',
+  manual_fix: 'Fix by hand',
+};
+
+@Component({
+  selector: 'sdlc-approval-page',
+  imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent],
+  template: `
+    @if (approval(); as a) {
+      <header>
+        <h2>{{ kindLabels[a.kind] }} <p-tag [value]="a.status" /></h2>
+        <div class="meta">
+          <a [routerLink]="['/runs', a.run_id]">Run {{ a.run_id }}</a>
+          <span>stage {{ a.stage }}</span>
+          <span>requested {{ a.requested_at | date: 'short' }}</span>
+          <span>expires {{ a.expires_at | date: 'short' }}</span>
+          @if (a.checkpoint_sha) {
+            <span>checkpoint <code>{{ a.checkpoint_sha.slice(0, 12) }}</code></span>
+          }
+        </div>
+        <pre class="text summary">{{ a.summary }}</pre>
+      </header>
+
+      @for (name of feedbackArtifacts(); track name.name) {
+        <h3>{{ name.name }}</h3>
+        <sdlc-artifact-viewer [runId]="a.run_id" [name]="name.name" [version]="name.version" />
+      }
+
+      @if (a.status === 'pending') {
+        <sdlc-decision-form [approval]="a" [comments]="comments()" (decided)="onDecided($event)" (stale)="load()" />
+      } @else {
+        <p class="outcome">
+          {{ a.decision ?? a.status }}@if (a.decided_by) { by {{ a.decided_by }}}
+          @if (a.reentry_stage) { (re-entry {{ a.reentry_stage }})}
+        </p>
+        @if (a.comment) {
+          <pre class="text">{{ a.comment }}</pre>
+        }
+      }
+    }
+    @if (error()) {
+      <p class="error">{{ error() }}</p>
+    }
+  `,
+  styles: `
+    h2 { display: flex; gap: 0.75rem; align-items: center; }
+    .meta { display: flex; gap: 1.5rem; flex-wrap: wrap; color: var(--p-text-muted-color); }
+    .summary { margin: 1rem 0; }
+    .error { color: var(--p-red-600); }
+  `,
+})
+export class ApprovalPage implements OnInit {
+  private readonly api = inject(ApiService);
+  private readonly router = inject(Router);
+  readonly id = input.required<string>();
+  readonly approval = signal<ApprovalOut | null>(null);
+  readonly comments = signal<InlineCommentIn[]>([]);
+  readonly error = signal('');
+  readonly kindLabels = KIND_LABELS;
+  readonly form = viewChild(DecisionFormComponent);
+  readonly feedbackArtifacts = computed(() =>
+    (this.approval()?.artifacts ?? []).filter((a) => a.name.startsWith('feedback-')),
+  );
+
+  ngOnInit(): void {
+    this.load();
+  }
+
+  load(): void {
+    this.api.approval(Number(this.id())).subscribe({
+      next: (a) => this.approval.set(a),
+      error: (e: unknown) => this.error.set(apiError(e)),
+    });
+  }
+
+  onDecided(result: ApprovalOut): void {
+    this.approval.set(result);
+    void this.router.navigate(['/runs', result.run_id]);
+  }
+}
