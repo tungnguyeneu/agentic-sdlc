@@ -107,8 +107,9 @@ One page, refreshed every 5 s, four sections, each with an empty state:
 
 - Header: work item number, repository, title (the first job's request title), branch, and the PR link when a run
   has one.
-- Two columns: **Jobs on this branch** (one card per job: kind, status tag, launcher, request, link to its run)
-  followed by the follow-up form; and the **Mailbox** panel (messages with their status, the composer).
+- Two columns: **Jobs on this branch** (one card per job: number and kind, status tag, entry stage, request, links
+  to its runs) followed by the follow-up form (for the latest run, when it ended `DONE` or `FAILED`); and the
+  **Mailbox** panel (messages with their status, the composer).
 
 ## Shared helpers (pure functions, unit-tested)
 
@@ -119,7 +120,7 @@ One page, refreshed every 5 s, four sections, each with an empty state:
   of an ended run counts as `failed`.
 - `elapsed(from: string, to?: string | null, now?: Date): string` — "45 s", "14 min", "2 h 5 min".
 - `expectedApprovals(repo: RepositoryOut): Set<RequestKind>` — the mirror described above.
-- `statusTone(status: RunStatus)` — the status colour group used by tags.
+- Status tags keep `statusSeverity` (`shared/status.ts`); the Aura preset maps its severities to the status colours.
 
 ## Testing
 
