@@ -281,3 +281,16 @@ def test_log_writes_row(session_factory: sessionmaker[Session]) -> None:
     with session_scope(session_factory) as s:
         rows = s.query(LogLine).filter_by(run_id=rid).order_by(LogLine.id).all()
         assert [(r.stage, r.level, len(r.text)) for r in rows] == [("plan", "info", 4000), (None, "warning", 8)]
+
+
+def test_get_job_carries_kind(session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    assert client.get_job(rid).kind == "initial"
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        wi = service.get_run(rid).job.work_item_id
+        follow = service.create_follow_up(wi, request_text="more", actor="me").id
+    job = client.get_job(follow)
+    assert (job.kind, job.request_text, job.work_item_id) == ("follow_up", "more", wi)

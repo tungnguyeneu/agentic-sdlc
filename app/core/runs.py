@@ -37,6 +37,14 @@ class DuplicateRepository(Exception):
     pass
 
 
+class JobQueued(Exception):
+    """The work item already has a queued job: one queued follow-up at a time."""
+
+
+# Where a follow-up job may start: the stages that change the plan, the tests or the code.
+FOLLOW_UP_ENTRY = frozenset({Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT})
+
+
 class InvalidToken(Exception):
     """A worker call without a valid run-scoped token for that run."""
 
@@ -134,6 +142,35 @@ class RunService:
         self.session.flush()
         work_item.branch = run_branch_name(work_item.id)
         self._audit(actor, "run.created", f"run:{run.id}", {"repository_id": repository_id})
+        return run
+
+    def create_follow_up(
+        self, work_item_id: int, *, request_text: str, entry_stage: Stage = Stage.PLAN, actor: str
+    ) -> Run:
+        """A follow-up job on an existing work item: a QUEUED run that continues the work item's branch and PR."""
+        if entry_stage not in FOLLOW_UP_ENTRY:
+            raise ValueError(f"a follow-up starts at plan, tests or implement, not {entry_stage}")
+        work_item = self.session.scalar(select(WorkItem).where(WorkItem.id == work_item_id).with_for_update())
+        if work_item is None:
+            raise NotFound(f"work item {work_item_id}")
+        queued = self.session.scalar(
+            select(Job.id).where(Job.work_item_id == work_item_id, Job.status == RunStatus.QUEUED).limit(1)
+        )
+        if queued is not None:
+            raise JobQueued(f"work item {work_item_id} already has a queued job ({queued})")
+        now = self.clock()
+        job = Job(
+            work_item=work_item,
+            kind=JobKind.FOLLOW_UP,
+            request_text=request_text,
+            entry_stage=Stage(entry_stage),
+            status=RunStatus.QUEUED,
+            created_at=now,
+        )
+        run = Run(job=job, status=RunStatus.QUEUED, created_at=now)
+        self.session.add_all([job, run])
+        self.session.flush()
+        self._audit(actor, "job.created", f"run:{run.id}", {"work_item_id": work_item_id, "job_id": job.id})
         return run
 
     def get_run(self, run_id: int, *, lock: bool = False) -> Run:

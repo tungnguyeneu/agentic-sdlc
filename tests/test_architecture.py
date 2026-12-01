@@ -9,6 +9,7 @@ FORBIDDEN = (
     "app.core.runs",
     "app.core.queue",
     "app.core.approvals",
+    "app.core.mailbox_service",
     "app.launcher",
     "app.api",
     "app.scm",

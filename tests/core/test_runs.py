@@ -154,3 +154,38 @@ def test_terminal_transition_closes_open_stage(session_factory: sessionmaker[Ses
         assert result.status == "failed"
         assert result.ended_at is not None
         assert result.summary == "run ended: FAILED"
+
+
+def test_follow_up_job(session_factory: sessionmaker[Session]) -> None:
+    from app.core.runs import JobQueued
+
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        service = svc(s)
+        first = service.get_run(rid)
+        service.transition(rid, RunStatus.RUNNING, actor="system")
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        wi = first.job.work_item_id
+        follow = service.create_follow_up(wi, request_text="add y", entry_stage=Stage.TESTS, actor="me")
+        assert follow.status == RunStatus.QUEUED
+        assert follow.job.kind == "follow_up"
+        assert follow.job.entry_stage == "tests"
+        assert follow.job.work_item_id == wi
+        assert follow.job.request_text == "add y"
+        assert any(a.action == "job.created" for a in _audits(s))
+        with pytest.raises(JobQueued):
+            service.create_follow_up(wi, request_text="again", actor="me")
+        with pytest.raises(ValueError):
+            service.create_follow_up(wi, request_text="x", entry_stage=Stage.SONAR, actor="me")
+        with pytest.raises(NotFound):
+            service.create_follow_up(999, request_text="x", actor="me")
+
+
+def test_follow_up_refused_while_initial_queued(session_factory: sessionmaker[Session]) -> None:
+    from app.core.runs import JobQueued
+
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        wi = svc(s).get_run(rid).job.work_item_id
+        with pytest.raises(JobQueued):
+            svc(s).create_follow_up(wi, request_text="x", actor="me")

@@ -53,6 +53,8 @@ class Job(Base):
     entry_stage: Mapped[str] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(32))
     budgets: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    pr_title: Mapped[str | None] = mapped_column(String(200))
+    pr_section: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts()
 
     work_item: Mapped[WorkItem] = relationship()
@@ -158,6 +160,25 @@ class LogLine(Base):
     level: Mapped[str] = mapped_column(String(16))
     text: Mapped[str] = mapped_column(Text)
     ts: Mapped[datetime] = _ts()
+
+
+class Message(Base):
+    """A work item mailbox message (architecture §7): pending, delivered to a run, then applied or rejected."""
+
+    __tablename__ = "message"
+    __table_args__ = (Index("ix_message_work_item_id_status_id", "work_item_id", "status", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    work_item_id: Mapped[int] = mapped_column(ForeignKey("work_item.id"))
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("run.id"))
+    type: Mapped[str] = mapped_column(String(16))
+    body: Mapped[str] = mapped_column(Text)
+    sender: Mapped[str] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _ts()
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuditEvent(Base):

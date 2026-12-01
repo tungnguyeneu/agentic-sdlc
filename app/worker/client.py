@@ -25,6 +25,7 @@ class JobSpec:
     stack: str = "java"
     build_tool: str | None = None
     autonomy: str = "supervised"  # repository.autonomy_level: which approvals the run asks for
+    kind: str = "initial"  # job.kind: a follow-up job starts from the pushed run branch (M9)
 
 
 @dataclass(frozen=True)

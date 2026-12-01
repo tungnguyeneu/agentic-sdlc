@@ -78,6 +78,7 @@ class InProcessControlPlaneClient:
                 stack=work_item.repository.stack,
                 build_tool=work_item.repository.build_tool,
                 autonomy=work_item.repository.autonomy_level,
+                kind=job.kind,
             )
 
     def stage_started(self, run_id: int, stage: Stage) -> None:
