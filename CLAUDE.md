@@ -17,8 +17,9 @@ Read before any work:
 - Agent engine: OpenHands Software Agent SDK (`openhands-sdk`, `openhands-tools`, MIT), used as a library inside the
   worker, with `LocalWorkspace`, always behind `app/agents/base.py::AgentRunner`. The Claude Agent SDK is not allowed.
 - LLM: any provider the OpenHands SDK supports, configured only through settings (model name, base URL, key).
-- Frontend: Angular (current version; component library chosen in M7), standalone components,
-  signals + RxJS, Angular CLI, Monaco diff editor for diffs — in `web/`.
+- Frontend: Angular 22, PrimeNG (Aura theme), standalone components, signals + RxJS, Angular CLI, Monaco diff
+  editor for diffs (loaded with `ngx-monaco-editor-v2`), Vitest unit tests, Playwright UI tests — in `web/`.
+  Untrusted text (requests, comments, logs, artifacts) is rendered only by text interpolation, never as HTML.
 - V1 runs in a dev VM with Docker, single user, **no login**. Keep the control plane bound to localhost or the
   VM's private network. The internal worker API still uses run-scoped tokens.
 - Git host: Gitea (self-hosted, in Docker Compose for dev) through `ScmClient`; other hosts are later adapters.
@@ -52,6 +53,13 @@ Keep this list in sync with what exists. Not yet built: worker image (M8).
   -d '{"name":"s","url":"file:///tmp/s.git","autonomy_level":"autonomous"}'`, then `POST /api/runs` with
   `{"repository_id": 1, "request_text": "x"}` and `GET /api/runs/1` until `DONE` (supervised runs wait for
   `POST /api/approvals/{id}/decision`; see docs/dev-setup.md §5)
+- `cd web && npm ci` — install the UI dependencies (Node 22.22+)
+- `cd web && npx ng build` — build the UI into `web/dist/web/browser`; the control plane then serves it at
+  `http://127.0.0.1:8100`
+- `cd web && npx ng serve` — UI dev server on `http://127.0.0.1:4200` (proxies `/api` to `127.0.0.1:8100`)
+- `cd web && npx ng test --watch=false` — UI unit tests (Vitest)
+- `cd web && npx playwright install chromium && npm run e2e` — the M6 scenario through the browser, against a
+  throwaway control plane on `127.0.0.1:8199` (`dev/ui_e2e_server.py`; no LLM, no Sonar, no Gitea)
 - `docker build --target worker-java -t agentic-sdlc-worker-java .` — Java worker image
 
 ## Non-negotiable rules

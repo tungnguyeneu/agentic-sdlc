@@ -1,5 +1,6 @@
 """Engine and session helpers. Services flush; callers own the transaction via session_scope()."""
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -8,7 +9,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 
 def make_engine(url: str) -> Engine:
-    """Create an engine. Never connects until first use."""
+    """Create an engine. Never connects until first use.
+
+    The OpenHands SDK sets every existing logger to INFO when it is imported, which would log every SQL statement;
+    SQLAlchemy's own default is WARNING."""
+    logging.getLogger("sqlalchemy").setLevel(logging.WARNING)
     return create_engine(url, pool_pre_ping=True)
 
 

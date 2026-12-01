@@ -30,7 +30,8 @@ Browser ────────► CONTROL PLANE (FastAPI, one process)
 External: LLM API/gateway, Git host (Gitea), local Sonar, package registry or mirror (e.g. Maven Central, Nexus)
 ```
 
-- **Control plane** owns the database and all state transitions.
+- **Control plane** owns the database and all state transitions. It serves the built Angular UI (`web/`) at `/`
+  with an SPA fallback; the UI uses only the public API and follows a run's logs over Server-Sent Events.
 - **Worker** executes one run. It has no DB access. It receives its per-run secrets as files.
 - **RunLauncher** implementations: `InProcessLauncher` (dev), `DockerLauncher` (V1), `K8sJobLauncher` (later).
   The launcher picks the worker image from the repository's stack pack.
@@ -326,7 +327,8 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   plan, answer)) — the decision's audit event records the artifacts' sha256 and the checkpoint SHA
 - `artifact` versions: `max(version) + 1` per name; v1 at `<artifact_dir>/<run>/<name>`, vN at `<run>/v<N>/<name>`
 - `message` (work_item_id, run_id, type, body, sender, status, created_at, applied_at)
-- `log_line` (run_id, stage, ts, level, text) — or object storage later
+- `log_line` (id, run_id, stage, level, text ≤ 4000 characters, ts) — written by `ControlPlaneClient.log`; object
+  storage later
 - `audit_event` (actor, action, target, payload, ts)
 
 ## 9. Internal API (worker → control plane)
@@ -354,6 +356,10 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 - Public API (no login in V1): `GET /api/approvals?status=&run_id=`, `GET /api/approvals/{id}`,
   `POST /api/approvals/{id}/decision`, `GET /api/runs/{id}/artifacts`, `GET /api/runs/{id}/artifacts/{name}?version=`
   (plain text with `nosniff`, read only from inside the artifact directory).
+- M7 public API: `GET /api/runs/{id}/logs?after=&limit=`, `GET /api/runs/{id}/events` (SSE: `log` events with
+  the line id as `id:`, `run` events on state changes, keep-alive comments; honours `Last-Event-ID`; ends when the
+  run has ended or is parked), `POST /api/runs/{id}/cancel` (queued, waiting or parked runs only),
+  `GET /api/repositories`, `GET /api/repositories/{id}`, `PATCH /api/repositories/{id}` (config validated).
 
 ## 10. Run state machine
 `QUEUED → RUNNING(stage) → [AWAITING_APPROVAL | AWAITING_INPUT] → RUNNING → … → PR_OPEN → DONE`
@@ -604,3 +610,13 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
   abort. Triage suggests the re-entry stage (`test_bug` tests, `spec_ambiguity` plan, `env_issue` build).
 - 2026-12-01 (M6): agents ask through an `ask_human` tool (planner, test writer, implementer); the stage re-runs with
   the answer in its feedback, at most 3 questions per stage; without a human loop a question fails the stage.
+- 2026-12-01 (M7): run logs are stored (`log_line`) and streamed to the UI as Server-Sent Events, polled from the
+  database every 0.5 s with a fresh session per poll; a reconnect resumes after `Last-Event-ID`.
+- 2026-12-01 (M7): for the tests and pre-PR approvals the worker stores `changes.json` with both full texts of every
+  changed file (binary, non-UTF-8 and oversized files carry none; caps 200,000 characters per file and 2,000,000 per
+  artifact), so the Monaco diff and inline comments use real file line numbers. Dependency files are flagged.
+- 2026-12-01 (M7): the control plane serves the built UI from `SDLC_WEB_DIR` (default `web/dist/web/browser`)
+  after every API route; unknown non-API paths without an extension get `index.html`.
+- 2026-12-01 (M7): Monaco is loaded with `ngx-monaco-editor-v2` from the app's assets (`min/vs`), not bundled; the
+  user approved the extra package. Gate details stay in stage summaries and feedback artifacts (no new
+  `gate_result` writes).

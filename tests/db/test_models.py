@@ -118,3 +118,14 @@ def test_session_scope_rolls_back(session_factory: sessionmaker[Session]) -> Non
 @pytest.mark.skipif(not os.environ.get("SDLC_TEST_DATABASE_URL"), reason="SDLC_TEST_DATABASE_URL not set")
 def test_migration_matches_models_postgres(pg_url: str) -> None:
     assert _drift(pg_url) == []
+
+
+def test_engine_does_not_log_sql(sqlite_url: str) -> None:
+    """The OpenHands SDK sets every existing logger to INFO at import; SQL statements must not flood the logs."""
+    import logging
+
+    from app.db.session import make_engine
+
+    logging.getLogger("sqlalchemy").setLevel(logging.INFO)  # what the SDK's logger setup does
+    make_engine(sqlite_url).dispose()
+    assert not logging.getLogger("sqlalchemy.engine.Engine").isEnabledFor(logging.INFO)

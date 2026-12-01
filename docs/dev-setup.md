@@ -177,7 +177,9 @@ uv sync
 uv run alembic upgrade head
 uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload
 ```
-Open `http://127.0.0.1:8100`. Port 8100 avoids 8000, which other local tools often use. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
+Build the UI once (`cd web && npm ci && npx ng build`), then open `http://127.0.0.1:8100`: runs, live logs,
+the pending-approvals inbox, approval screens with the Monaco diff, and repository settings. For UI work, run
+`cd web && npx ng serve` and open `http://127.0.0.1:4200` (it proxies `/api` to the control plane). Port 8100 avoids 8000, which other local tools often use. Never use `--host 0.0.0.0`: with no login, anyone who reaches the port can start and
 approve runs.
 
 Worker workspaces (clones) live in `~/.cache/agentic-sdlc/runs/<run id>/` (`SDLC_WORK_DIR` to change) and are kept
@@ -189,7 +191,7 @@ diff gate fails the run at the first gate.
 Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
 `uv run python -m app.worker.main --run-id <id>`.
 
-Approvals (M6, until the M7 UI): a run with `autonomy_level` `supervised` (the default) waits at the plan, the tests
+Approvals from the command line (the UI does the same through the browser): a run with `autonomy_level` `supervised` (the default) waits at the plan, the tests
 and before the push. Find what waits, look at it, decide:
 ```bash
 curl -s 'localhost:8100/api/approvals?status=pending'
@@ -212,7 +214,7 @@ run after `SDLC_APPROVAL_EXPIRY_H` hours.
 | M4 | spec → feature implemented on the sample repo, gates green | LLM key |
 | M5 | review agent + Sonar gate (no open issues on changed lines) | `sonarqube` |
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
-| M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8100` |
+| M7 | the M6 scenario driven from the browser (`cd web && npx ng test --watch=false && npm run e2e`) | Node 22.22+, Chromium from `npx playwright install chromium` |
 | M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |
 | M9 | follow-up job and mailbox message on the same PR | as M8 |
 

@@ -97,6 +97,10 @@ human-driven run is done by the user later. Deferred: the PR-writer agent (the P
 
 Done when: the M6 scenario can be driven entirely from the browser.
 
+Status (2026-12-01): built. A Playwright test drives the whole M6 scenario through the UI in Chromium against a
+throwaway control plane (`cd web && npm run e2e`); the real Gitea PR stays covered by
+`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`.
+
 ## M8 — Docker worker
 - Multi-stage Dockerfile: `control-plane`, a shared base layer (Python + git + OpenHands SDK), and `worker-java`
   (base layer + Temurin JDK); no Docker inside. The launcher picks the image from the stack pack.
