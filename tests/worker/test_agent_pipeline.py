@@ -111,7 +111,7 @@ def test_agent_stages_full_run(tmp_path: Path) -> None:
     assert all(reports[s].checkpoint_sha for s in (Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT))
     assert all(reports[s].input_tokens is not None for s in (Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT))
     assert reports[Stage.PLAN].summary == "plan: 2 task(s), 2 acceptance criteria"
-    assert [a[1] for a in client.names("put_artifact")] == ["plan-1.json", "review-1.json"]
+    assert [a[1] for a in client.names("put_artifact")] == ["plan.json", "review-1.json"]
     assert reports[Stage.REVIEW].summary == "review: 0 blocking, 0 suggestion(s); 2/2 criteria met"
     assert not (repo / "src" / "main" / "java" / "Sneaky.java").exists()
     denied = [a[3] for a in client.names("log") if "denied: protected: src/test/java/Evil.java" in a[3]]

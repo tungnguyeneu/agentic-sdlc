@@ -11,6 +11,8 @@ gates and Review go back to Implement); a per-check retry cap or the global budg
 does the token budget. Without handlers or a gate runner, stages are dummies (the M2 behaviour).
 """
 
+import hashlib
+import json
 import logging
 import threading
 from collections import Counter
@@ -20,14 +22,16 @@ from dataclasses import dataclass, field, replace
 
 from app.agents.base import AgentUsage
 from app.agents.triage import Triage
+from app.core.human import Decision, HumanDecision, HumanRequest, RequestKind, allowed_reentry, required_approvals
 from app.core.repo_config import RepoConfig, load_repo_config
 from app.core.states import PIPELINE, RunStatus, Stage, stages_from
 from app.gates.base import GateResult
 from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
-from app.gates.plan import plan_protected
+from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.stacks.base import StackPack
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
+from app.worker.human import HumanLoop, RunEnded, render_human_feedback, wait_for_human
 from app.workspace.base import Workspace
 
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
@@ -37,6 +41,14 @@ RETRY_TARGET: Mapping[Stage, Stage] = {
     Stage.PLAN: Stage.PLAN,
     Stage.TESTS: Stage.TESTS,
     **{gate: Stage.IMPLEMENT for gate in GATE_STAGES},
+}
+MAX_DIFF_ARTIFACT_CHARS = 2_000_000
+PLAN_EDIT_MESSAGE = "sdlc: plan edited by {actor} (run {run_id})"
+# The re-entry stage a change request suggests (architecture §6); the human may pick another allowed one.
+SUGGESTED_REENTRY: Mapping[RequestKind, Stage] = {
+    RequestKind.PLAN: Stage.PLAN,
+    RequestKind.TESTS: Stage.TESTS,
+    RequestKind.PRE_PR: Stage.IMPLEMENT,
 }
 logger = logging.getLogger(__name__)
 
@@ -98,7 +110,9 @@ class _Paths:
         return self.pack.ignorable if self.pack else ()
 
 
-def _checkpoint(ws: Workspace, run_id: int, report: StageReport, checkpoint: str, paths: _Paths) -> StageReport:
+def _checkpoint(
+    ws: Workspace, run_id: int, report: StageReport, checkpoint: str, paths: _Paths, *, message: str | None = None
+) -> StageReport:
     ws.stage_all()
     stage = report.stage
     gate = check_diff(
@@ -106,7 +120,7 @@ def _checkpoint(ws: Workspace, run_id: int, report: StageReport, checkpoint: str
     )
     if not gate.passed:
         return StageReport(stage=stage, passed=False, summary="diff gate: " + "; ".join(gate.findings))
-    sha = ws.commit_checkpoint(f"sdlc: {stage} checkpoint (run {run_id})")
+    sha = ws.commit_checkpoint(message or f"sdlc: {stage} checkpoint (run {run_id})")
     return replace(report, checkpoint_sha=sha)
 
 
@@ -173,6 +187,18 @@ def _run_triage(
     return found, report
 
 
+def _sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _plan_title(content: bytes) -> str | None:
+    try:
+        title = json.loads(content).get("title")
+    except (ValueError, AttributeError):
+        return None
+    return title if isinstance(title, str) and title.strip() else None
+
+
 def _cap(config: RepoConfig, stage: Stage) -> int:
     caps: int = getattr(config.retry_caps, stage.value)
     return caps
@@ -194,6 +220,7 @@ class _RunLoop:
         gate_runner: GateRunner | None = None,
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
         triage: TriageFn | None = None,
+        human: HumanLoop | None = None,
     ) -> None:
         self.run_id = run_id
         self.client = client
@@ -216,8 +243,22 @@ class _RunLoop:
         self.queue: list[Stage] = list(stages_from(job.entry_stage))
         self.last_pushed: str | None = None
         self.human_paths: set[str] = set()
+        self.human = human
+        self.required = required_approvals(job.autonomy, config.optional_gates.approve_tests) if human else frozenset()
+        self.approved: dict[RequestKind, str] = {}  # sha256 of the content each kind last approved
+        self.change_rounds: Counter[RequestKind] = Counter()
+        self.change_requests = 0
+        self.plan_version: int | None = None
 
     def run(self) -> RunStatus:
+        try:
+            return self._loop()
+        except RunEnded as ended:
+            # The control plane already moved the run (CANCELLED by a human, PARKED by the expiry sweep).
+            logger.info("run %s ended while waiting for a human: %s", self.run_id, ended)
+            return ended.status
+
+    def _loop(self) -> RunStatus:
         while self.queue:
             stage = self.queue.pop(0)
             self.attempts[stage] += 1
@@ -283,7 +324,127 @@ class _RunLoop:
         pack = self.paths.pack
         if stage is Stage.IMPLEMENT and pack is not None:
             _flag_build_files(self.client, self.ws, self.run_id, self.base_sha, self.attempts[stage], pack)
+        if stage is Stage.PLAN:
+            self._store_plan()
+        end = self._approval_after(stage)
+        if end is not None:
+            return end
         return self._over_budget(stage)
+
+    def _store_plan(self) -> None:
+        path = self.ws.root / PLAN_PATH
+        if path.is_file() and not path.is_symlink():
+            self.plan_version = self.client.put_artifact(self.run_id, "plan.json", path.read_bytes())
+
+    def _approval_after(self, stage: Stage) -> RunStatus | None:
+        """The plan and tests approvals (architecture §6), when this run's autonomy level asks for them."""
+        if stage is Stage.PLAN and RequestKind.PLAN in self.required:
+            path = self.ws.root / PLAN_PATH
+            content = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
+            artifacts = (("plan.json", self.plan_version),) if self.plan_version else ()
+            summary = f"Plan: {_plan_title(content) or '(no title)'}"
+            return self._approve(RequestKind.PLAN, stage, content, artifacts, summary)
+        if stage is Stage.TESTS and RequestKind.TESTS in self.required:
+            diff, truncated = self.ws.diff_text(self.checkpoint_before(Stage.TESTS), max_chars=MAX_DIFF_ARTIFACT_CHARS)
+            content = (diff + ("\n[diff truncated]\n" if truncated else "")).encode()
+            if self._still_valid(RequestKind.TESTS, content):
+                return None
+            version = self.client.put_artifact(self.run_id, "tests.diff", content)
+            files = sum(1 for line in diff.splitlines() if line.startswith("diff --git "))
+            summary = f"Tests written: {files} file(s) changed"
+            return self._approve(RequestKind.TESTS, stage, content, (("tests.diff", version),), summary)
+        return None
+
+    def _still_valid(self, kind: RequestKind, content: bytes) -> bool:
+        if self.approved.get(kind) != _sha256(content):
+            return False
+        self.client.log(self.run_id, None, "info", f"{kind.value} approval still valid")
+        return True
+
+    def _options(self, kind: RequestKind) -> tuple[Decision, ...]:
+        changes = (Decision.REQUEST_CHANGES,) if self.change_rounds[kind] < self.config.retry_caps.change_rounds else ()
+        if kind is RequestKind.PLAN:
+            return (Decision.APPROVE, Decision.EDIT, *changes, Decision.REJECT)
+        if kind is RequestKind.TESTS:
+            return (Decision.APPROVE, *changes)
+        return (Decision.APPROVE, *changes, Decision.ABORT)
+
+    def _approve(
+        self,
+        kind: RequestKind,
+        stage: Stage,
+        content: bytes,
+        artifacts: tuple[tuple[str, int], ...],
+        summary: str,
+    ) -> RunStatus | None:
+        """Ask for an approval and act on the decision. None: continue with the (possibly changed) queue."""
+        if self._still_valid(kind, content):
+            return None
+        assert self.human is not None
+        request = HumanRequest(
+            kind=kind,
+            stage=stage,
+            summary=summary,
+            options=self._options(kind),
+            artifacts=artifacts,
+            checkpoint_sha=self.checkpoint,
+            suggested_reentry=SUGGESTED_REENTRY[kind],
+        )
+        decision = wait_for_human(self.client, self.run_id, request, poll_s=self.human.poll_s)
+        if decision.decision is Decision.APPROVE:
+            self.approved[kind] = _sha256(content)
+            return None
+        if decision.decision is Decision.EDIT and kind is RequestKind.PLAN:
+            return self._edit_plan(decision)
+        if decision.decision is Decision.REQUEST_CHANGES:
+            self._change_request(kind, stage, decision)
+            return None
+        raise ValueError(f"unexpected decision {decision.decision.value} for {kind.value}")
+
+    def _change_request(self, kind: RequestKind, stage: Stage, decision: HumanDecision) -> None:
+        reentry = decision.reentry_stage or SUGGESTED_REENTRY[kind]
+        if reentry not in allowed_reentry(kind, Decision.REQUEST_CHANGES, stage):
+            raise ValueError(f"re-entry stage {reentry.value} is not allowed for {kind.value}")
+        self.change_rounds[kind] += 1
+        self.change_requests += 1
+        text = render_human_feedback(f"Change request (round {self.change_rounds[kind]})", decision)
+        self.client.put_artifact(self.run_id, f"change-request-{self.change_requests}.md", text.encode())
+        self.client.log(self.run_id, stage, "info", f"change request {self.change_requests}: re-entering {reentry}")
+        self.feedback[reentry] = text
+        self._reenter(reentry)
+
+    def _reenter(self, stage: Stage) -> None:
+        """Go back to `stage`: reset to the checkpoint before it and re-run every stage from it, gates included."""
+        target = self.checkpoint_before(stage)
+        self.ws.reset_to(target)
+        self.checkpoint = target
+        for later in stages_from(stage):
+            self.stage_checkpoints.pop(later, None)
+        self.queue = list(stages_from(stage))
+
+    def _edit_plan(self, decision: HumanDecision) -> RunStatus | None:
+        """The human's plan replaces the agent's: written, checked and committed like a Plan checkpoint."""
+        assert decision.plan is not None
+        path = self.ws.root / PLAN_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(decision.plan, indent=2) + "\n")
+        gate, _doc = check_plan(self.ws.root)
+        message = PLAN_EDIT_MESSAGE.format(actor=decision.actor or "a human", run_id=self.run_id)
+        report = StageReport(stage=Stage.PLAN, passed=gate.passed, summary=gate.summary)
+        if gate.passed:
+            report = _checkpoint(self.ws, self.run_id, report, self.checkpoint, self.paths, message=message)
+        if not report.passed or report.checkpoint_sha is None:
+            _reset(self.ws, self.checkpoint)
+            error = f"edited plan refused: {report.summary}"
+            self.client.log(self.run_id, Stage.PLAN, "error", error)
+            self.client.finish_run(self.run_id, RunStatus.FAILED, error=error)
+            return RunStatus.FAILED
+        self._record_checkpoint(Stage.PLAN, report.checkpoint_sha)
+        content = path.read_bytes()
+        self.plan_version = self.client.put_artifact(self.run_id, "plan.json", content)
+        self.approved[RequestKind.PLAN] = _sha256(content)
+        self.client.log(self.run_id, Stage.PLAN, "info", message)
+        return None
 
     def _over_budget(self, stage: Stage) -> RunStatus | None:
         limit = self.config.budgets.max_tokens
@@ -361,10 +522,12 @@ def run_worker(
     gate_runner: GateRunner | None = None,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     triage: TriageFn | None = None,
+    human: HumanLoop | None = None,
 ) -> RunStatus:
     """Run every stage from the job's entry stage. Client errors propagate to the launcher.
 
     `pack` supplies the per-stage allowlists, protected paths and ignorable build outputs; explicit `allowlists` win.
+    Without `human` the run asks no one: no approvals, and an escalation ends the worker (the pre-M6 behaviour).
     """
     paths = _Paths(allowlists or {}, protected, pack)
     job = client.get_job(run_id)
@@ -386,6 +549,7 @@ def run_worker(
             gate_runner=gate_runner,
             heartbeat_interval_s=heartbeat_interval_s,
             triage=triage,
+            human=human,
         )
     except Exception as exc:
         error = f"workspace setup failed: {_error(exc)}"

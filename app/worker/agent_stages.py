@@ -115,10 +115,7 @@ def _plan_stage(deps: AgentStageDeps) -> StageHandler:
             return report
         gate, _doc = check_plan(ctx.workspace.root)
         report = StageReport(stage=ctx.stage, passed=gate.passed, summary=gate.summary, **_usage(result))
-        if gate.passed:
-            content = (ctx.workspace.root / PLAN_PATH).read_bytes()
-            ctx.client.put_artifact(ctx.job.run_id, f"plan-{ctx.attempt}.json", content)
-        return StageOutcome(report, gate)
+        return StageOutcome(report, gate)  # the pipeline stores the checkpointed plan as `plan.json`
 
     return handle
 

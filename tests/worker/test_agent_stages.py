@@ -67,8 +67,8 @@ def test_plan_stage_success(tmp_path: Path) -> None:
     assert isinstance(outcome, StageOutcome)
     assert outcome.report.passed and outcome.gate is not None and outcome.gate.passed
     assert (outcome.report.input_tokens, outcome.report.output_tokens, outcome.report.cost_usd) == (100, 20, 0.5)
-    artifacts = {a[1]: a[2] for a in _client(ctx).names("put_artifact")}
-    assert json.loads(artifacts["plan-1.json"]) == VALID
+    assert _client(ctx).names("put_artifact") == []  # the pipeline stores the checkpointed plan
+    assert json.loads((ctx.workspace.root / ".sdlc" / "plan.json").read_text()) == VALID
     prompt = runner.calls[0][1]
     assert "add x" in prompt and "plan.json" in prompt and "acceptance_criteria" in prompt
     logs = [a[3] for a in _client(ctx).names("log")]
