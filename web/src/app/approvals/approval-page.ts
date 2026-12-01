@@ -23,66 +23,83 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
   selector: 'sdlc-approval-page',
   imports: [DatePipe, RouterLink, Tag, ArtifactViewer, DecisionFormComponent, PlanReviewComponent, ChangesReviewComponent],
   template: `
-    @if (approval(); as a) {
-      <header>
-        <h2>{{ kindLabels[a.kind] }} <p-tag [value]="a.status" /></h2>
-        <div class="meta">
-          <a [routerLink]="['/runs', a.run_id]">Run {{ a.run_id }}</a>
-          <span>stage {{ a.stage }}</span>
-          <span>requested {{ a.requested_at | date: 'short' }}</span>
-          <span>expires {{ a.expires_at | date: 'short' }}</span>
-          @if (a.checkpoint_sha) {
-            <span>checkpoint <code>{{ a.checkpoint_sha.slice(0, 12) }}</code></span>
-          }
+    <div class="page">
+      @if (approval(); as a) {
+        <header class="head">
+          <span class="muted crumbs"><a routerLink="/approvals">Approvals</a> / {{ a.id }}</span>
+          <h1>{{ kindLabels[a.kind] }} <p-tag [value]="a.status" /></h1>
+          <div class="meta">
+            <a [routerLink]="['/runs', a.run_id]">Run {{ a.run_id }}</a>
+            <span>stage {{ a.stage }}</span>
+            <span>requested {{ a.requested_at | date: 'short' }}</span>
+            <span>expires {{ a.expires_at | date: 'short' }}</span>
+            @if (a.checkpoint_sha) {
+              <span>checkpoint <code>{{ a.checkpoint_sha.slice(0, 12) }}</code></span>
+            }
+          </div>
+        </header>
+
+        <div class="cols">
+          <div class="col-main review">
+            @if (a.kind === 'plan' && planText() !== null) {
+              <sdlc-plan-review [approval]="a" [planText]="planText()!" [previousText]="previousText()"
+                                (comments)="comments.set($event)" (editedPlan)="submitEdit($event)" />
+            }
+            @if ((a.kind === 'tests' || a.kind === 'pre_pr') && changesText() !== null) {
+              <sdlc-changes-review [approval]="a" [changesText]="changesText()!" [prText]="prText()"
+                                   (comments)="comments.set($event)" />
+            }
+            @for (f of flagged(); track f.name) {
+              <details class="flagged card">
+                <summary>{{ f.name }}</summary>
+                <sdlc-artifact-viewer [runId]="a.run_id" [name]="f.name" [version]="f.version" />
+              </details>
+            }
+            @for (name of feedbackArtifacts(); track name.name) {
+              <section class="card">
+                <h2>{{ name.name }}</h2>
+                <sdlc-artifact-viewer [runId]="a.run_id" [name]="name.name" [version]="name.version" />
+              </section>
+            }
+          </div>
+
+          <aside class="decision card" aria-labelledby="decision-h">
+            <h2 id="decision-h">Decision</h2>
+            <pre class="text summary">{{ a.summary }}</pre>
+            @if (a.status === 'pending') {
+              <sdlc-decision-form [approval]="a" [comments]="comments()" (decided)="onDecided($event)" (stale)="onStale()" />
+            } @else {
+              <p class="outcome">
+                {{ a.decision ?? a.status }}@if (a.decided_by) { by {{ a.decided_by }}}
+                @if (a.reentry_stage) { (re-entry {{ a.reentry_stage }})}
+              </p>
+              @if (a.comment) {
+                <pre class="text">{{ a.comment }}</pre>
+              }
+            }
+            @if (notice()) {
+              <p class="error notice">{{ notice() }}</p>
+            }
+          </aside>
         </div>
-        <pre class="text summary">{{ a.summary }}</pre>
-      </header>
-
-      @if (a.kind === 'plan' && planText() !== null) {
-        <sdlc-plan-review [approval]="a" [planText]="planText()!" [previousText]="previousText()"
-                          (comments)="comments.set($event)" (editedPlan)="submitEdit($event)" />
       }
-
-      @if ((a.kind === 'tests' || a.kind === 'pre_pr') && changesText() !== null) {
-        <sdlc-changes-review [approval]="a" [changesText]="changesText()!" [prText]="prText()"
-                             (comments)="comments.set($event)" />
+      @if (error()) {
+        <p class="error">{{ error() }}</p>
       }
-      @for (f of flagged(); track f.name) {
-        <details class="flagged">
-          <summary>{{ f.name }}</summary>
-          <sdlc-artifact-viewer [runId]="a.run_id" [name]="f.name" [version]="f.version" />
-        </details>
-      }
-
-      @for (name of feedbackArtifacts(); track name.name) {
-        <h3>{{ name.name }}</h3>
-        <sdlc-artifact-viewer [runId]="a.run_id" [name]="name.name" [version]="name.version" />
-      }
-
-      @if (a.status === 'pending') {
-        <sdlc-decision-form [approval]="a" [comments]="comments()" (decided)="onDecided($event)" (stale)="onStale()" />
-      } @else {
-        <p class="outcome">
-          {{ a.decision ?? a.status }}@if (a.decided_by) { by {{ a.decided_by }}}
-          @if (a.reentry_stage) { (re-entry {{ a.reentry_stage }})}
-        </p>
-        @if (a.comment) {
-          <pre class="text">{{ a.comment }}</pre>
-        }
-      }
-    }
-    @if (notice()) {
-      <p class="error notice">{{ notice() }}</p>
-    }
-    @if (error()) {
-      <p class="error">{{ error() }}</p>
-    }
+    </div>
   `,
   styles: `
-    h2 { display: flex; gap: 0.75rem; align-items: center; }
-    .meta { display: flex; gap: 1.5rem; flex-wrap: wrap; color: var(--p-text-muted-color); }
-    .summary { margin: 1rem 0; }
-    .error { color: var(--p-red-600); }
+    .head { display: flex; flex-direction: column; gap: 6px; }
+    .crumbs { font-size: 13px; }
+    h1 { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 1.4rem; }
+    .review { min-width: 0; }
+    .decision { flex: 1 1 360px; max-width: 440px; position: sticky; top: 16px; align-self: flex-start;
+                display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; }
+    .decision h2 { font-size: 15px; }
+    .summary { max-height: 14rem; overflow: auto; color: var(--sdlc-text-2); }
+    .outcome { margin: 0; font-weight: 600; }
+    .flagged summary { cursor: pointer; }
+    @media (max-width: 900px) { .decision { position: static; max-width: none; } }
   `,
 })
 export class ApprovalPage implements OnInit {

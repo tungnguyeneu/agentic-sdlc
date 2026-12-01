@@ -41,6 +41,22 @@ function button(el: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe('ApprovalPage', () => {
+  it('puts the kind in the page heading and the decision form in the side panel', async () => {
+    const { el } = await render(approval({ run_id: 5 }), () => of(approval()));
+    expect(el.querySelector('h1')?.textContent).toContain('Pre-PR approval');
+    expect(el.querySelector('aside.decision sdlc-decision-form')).not.toBeNull();
+    expect(el.querySelector('aside.decision pre.summary')?.textContent).toContain('Ready for PR: Farewell');
+    const runLink = [...el.querySelectorAll('a')].find((a) => a.textContent?.trim() === 'Run 5');
+    expect(runLink?.getAttribute('href')).toBe('/runs/5');
+  });
+
+  it('shows the outcome in the side panel once decided', async () => {
+    const decided = approval({ status: 'decided', decision: 'approve', decided_by: 'me' });
+    const { el } = await render(decided, () => of(decided));
+    expect(el.querySelector('aside.decision .outcome')?.textContent).toContain('approve by me');
+    expect(el.querySelector('aside.decision sdlc-decision-form')).toBeNull();
+  });
+
   it('shows 409 and reloads', async () => {
     const pending = new Subject<ApprovalOut>();
     const decidedElsewhere = approval({ status: 'decided', decision: 'approve', decided_by: 'me' });
