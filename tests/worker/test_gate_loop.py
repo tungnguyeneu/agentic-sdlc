@@ -113,7 +113,8 @@ def test_implement_gets_feedback(factory: Any) -> None:
 def test_retry_cap_escalates(factory: Any) -> None:
     client = RecordingClient(config={"retry_caps": {"style": 1}})
     gates = ScriptedGates(always_fail=Stage.STYLE)
-    assert run_worker(1, client, workspace_factory=factory, gate_runner=gates) is RunStatus.ESCALATED
+    status = run_worker(1, client, workspace_factory=factory, gate_runner=gates, human=None)
+    assert status is RunStatus.ESCALATED  # without a human loop the worker ends (pre-M6 behaviour)
     assert _started(client).count(Stage.STYLE) == 2
     assert client.calls[-1] == ("finish_run", (1, RunStatus.ESCALATED, "style: 1 violation(s)"))
     assert list(_artifacts(client)) == ["feedback-1.md", "feedback-2.md"]

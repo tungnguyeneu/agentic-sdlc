@@ -16,7 +16,7 @@ import json
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
@@ -47,6 +47,9 @@ from app.workspace.base import Workspace
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
 HEARTBEAT_INTERVAL_S = 30.0  # well under the control plane's heartbeat timeout (300 s by default)
 GATE_STAGES: tuple[Stage, ...] = (Stage.BUILD, Stage.STYLE, Stage.COVERAGE, Stage.REVIEW, Stage.SONAR)
+AGENT_STAGES: frozenset[Stage] = frozenset({Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT})
+# Where a triage escalation suggests the human re-enters (architecture §3): fix the tests, the plan, or re-run.
+TRIAGE_REENTRY: Mapping[str, Stage] = {"test_bug": Stage.TESTS, "spec_ambiguity": Stage.PLAN, "env_issue": Stage.BUILD}
 RETRY_TARGET: Mapping[Stage, Stage] = {
     Stage.PLAN: Stage.PLAN,
     Stage.TESTS: Stage.TESTS,
@@ -112,8 +115,10 @@ class _Paths:
             return self.allowlists[stage]
         return self.pack.allowlist(stage) if self.pack else DEFAULT_ALLOWED
 
-    def protected_for(self, stage: Stage) -> Sequence[str]:
-        return (*self.protected, *plan_protected(stage), *(self.pack.protected(stage) if self.pack else ()))
+    def protected_for(self, stage: Stage, human_paths: Collection[str] = ()) -> Sequence[str]:
+        """Paths `stage` may not change. Files a human changed by hand are protected from agent stages (§6)."""
+        human = sorted(human_paths) if stage in AGENT_STAGES else []
+        return (*self.protected, *plan_protected(stage), *(self.pack.protected(stage) if self.pack else ()), *human)
 
     @property
     def ignorable(self) -> Sequence[str]:
@@ -121,13 +126,19 @@ class _Paths:
 
 
 def _checkpoint(
-    ws: Workspace, run_id: int, report: StageReport, checkpoint: str, paths: _Paths, *, message: str | None = None
+    ws: Workspace,
+    run_id: int,
+    report: StageReport,
+    checkpoint: str,
+    paths: _Paths,
+    *,
+    message: str | None = None,
+    human_paths: Collection[str] = (),
 ) -> StageReport:
     ws.stage_all()
     stage = report.stage
-    gate = check_diff(
-        ws, checkpoint, allowed=paths.allowed(stage), protected=paths.protected_for(stage), ignorable=paths.ignorable
-    )
+    protected = paths.protected_for(stage, human_paths)
+    gate = check_diff(ws, checkpoint, allowed=paths.allowed(stage), protected=protected, ignorable=paths.ignorable)
     if not gate.passed:
         return StageReport(stage=stage, passed=False, summary="diff gate: " + "; ".join(gate.findings))
     sha = ws.commit_checkpoint(message or f"sdlc: {stage} checkpoint (run {run_id})")
@@ -306,6 +317,7 @@ class _RunLoop:
         self.plan_version: int | None = None
         self.publisher = publisher
         self.summaries: dict[Stage, str] = {}
+        self.last_feedback: tuple[str, int] | None = None
 
     def run(self) -> RunStatus:
         try:
@@ -368,7 +380,9 @@ class _RunLoop:
                     else:
                         report = result
                 if report.passed:
-                    report = _checkpoint(self.ws, self.run_id, report, self.checkpoint, self.paths)
+                    report = _checkpoint(
+                        self.ws, self.run_id, report, self.checkpoint, self.paths, human_paths=self.human_paths
+                    )
         except Exception as exc:
             return StageReport(stage=stage, passed=False, summary=_error(exc)), None, None
         return report, gate_result, outcome
@@ -496,7 +510,9 @@ class _RunLoop:
         message = PLAN_EDIT_MESSAGE.format(actor=decision.actor or "a human", run_id=self.run_id)
         report = StageReport(stage=Stage.PLAN, passed=gate.passed, summary=gate.summary)
         if gate.passed:
-            report = _checkpoint(self.ws, self.run_id, report, self.checkpoint, self.paths, message=message)
+            report = _checkpoint(
+                self.ws, self.run_id, report, self.checkpoint, self.paths, message=message, human_paths=self.human_paths
+            )
         if not report.passed or report.checkpoint_sha is None:
             _reset(self.ws, self.checkpoint)
             error = f"edited plan refused: {report.summary}"
@@ -531,24 +547,114 @@ class _RunLoop:
         self.feedback[target] = render_feedback([gate], iteration=self.iterations)
         if found is not None:
             self.feedback[target] += f"\n## Triage\n\n{found.category}: {found.reason}\n"
-        self.client.put_artifact(self.run_id, f"feedback-{self.iterations}.md", self.feedback[target].encode())
+        name = f"feedback-{self.iterations}.md"
+        self.last_feedback = (name, self.client.put_artifact(self.run_id, name, self.feedback[target].encode()))
         self.client.stage_finished(self.run_id, report)
         _reset(self.ws, self.checkpoint)
         if found is not None and found.category != "impl_bug":
-            return self._escalate(stage, f"triage: {found.category}: {found.reason}", suggested=target)
+            suggested = TRIAGE_REENTRY.get(found.category, target)
+            return self._escalate(stage, f"triage: {found.category}: {found.reason}", suggested=suggested)
         if self.gate_failures[stage] > _cap(self.config, stage) or self.iterations > self.config.retry_caps.global_:
             self.client.log(self.run_id, stage, "warning", f"retry cap reached after {self.iterations} gate failure(s)")
             return self._escalate(stage, report.summary or f"{stage} failed", suggested=target)
-        end = self._over_budget(stage)
-        if end is not None:
-            return end
+        if self.tokens > self.config.budgets.max_tokens:
+            return self._over_budget(stage)
         self.queue = list(stages_from(target))
         return None
 
     def _escalate(self, stage: Stage, error: str, *, suggested: Stage | None) -> RunStatus | None:
-        """The run needs a human. Until M6's escalation actions exist, it ends in ESCALATED."""
-        self.client.finish_run(self.run_id, RunStatus.ESCALATED, error=error)
-        return RunStatus.ESCALATED
+        """The run needs a human. Without a human loop it ends in ESCALATED (the worker stops); with one the worker
+        waits: retry with a hint, fix by hand on the pushed branch, or abort. None: continue with the new queue."""
+        if self.human is None:
+            self.client.finish_run(self.run_id, RunStatus.ESCALATED, error=error)
+            return RunStatus.ESCALATED
+        suggested = suggested or RETRY_TARGET.get(stage, stage)
+        if suggested is Stage.PR:
+            suggested = Stage.IMPLEMENT
+        hand = (Decision.FIX_BY_HAND,) if self.publisher is not None else ()
+        request = HumanRequest(
+            kind=RequestKind.ESCALATION,
+            stage=stage,
+            summary=error,
+            options=(Decision.RETRY, *hand, Decision.ABORT),
+            artifacts=(self.last_feedback,) if self.last_feedback else (),
+            checkpoint_sha=self.checkpoint,
+            suggested_reentry=suggested,
+        )
+        decision = wait_for_human(self.client, self.run_id, request, poll_s=self.human.poll_s)
+        reentry = self._checked_reentry(RequestKind.ESCALATION, decision, stage, suggested)
+        if decision.decision is Decision.RETRY:
+            hint = render_human_feedback("Hint from a human", decision)
+            previous = self.feedback.get(reentry)
+            self.feedback[reentry] = f"{previous}\n{hint}" if previous else hint
+            self.gate_failures.clear()
+            self.iterations = 0
+            self.tokens = 0
+            self.client.log(self.run_id, stage, "info", f"retry from {reentry.value} with a human hint")
+            self._reenter(reentry)
+            return None
+        if decision.decision is Decision.FIX_BY_HAND and self.publisher is not None:
+            return self._manual_fix(stage, reentry, self.publisher)
+        raise ValueError(f"unexpected decision {decision.decision.value} for an escalation")
+
+    def _checked_reentry(self, kind: RequestKind, decision: HumanDecision, stage: Stage, default: Stage) -> Stage:
+        reentry = decision.reentry_stage or default
+        if reentry not in allowed_reentry(kind, Decision.RETRY, stage):
+            raise ValueError(f"re-entry stage {reentry.value} is not allowed for {kind.value}")
+        return reentry
+
+    def _fail_run(self, stage: Stage, error: str, *, reset_to: str) -> RunStatus:
+        """A failure outside a running stage (its result is already reported): reset, log, end the run FAILED."""
+        _reset(self.ws, reset_to)
+        self.client.log(self.run_id, stage, "error", error)
+        self.client.finish_run(self.run_id, RunStatus.FAILED, error=error)
+        return RunStatus.FAILED
+
+    def _manual_fix(self, stage: Stage, reentry: Stage, publisher: Publisher) -> RunStatus | None:
+        """Push the branch, wait for the human's commits on it, take them in after checking them, then continue."""
+        try:
+            pushed = self._push(publisher, f"WIP: {stage.value} needs a human (agentic-sdlc run {self.run_id})")
+        except PushRejected as exc:
+            return self._fail_run(stage, str(exc), reset_to=self.checkpoint)
+        branch = self.job.run_branch
+        assert self.human is not None
+        request = HumanRequest(
+            kind=RequestKind.MANUAL_FIX,
+            stage=stage,
+            summary=f"Fix by hand on branch {branch} (pushed {pushed[:12]}), push your commits on top, then resume",
+            options=(Decision.RESUME, Decision.ABORT),
+            checkpoint_sha=pushed,
+            suggested_reentry=reentry,
+        )
+        decision = wait_for_human(self.client, self.run_id, request, poll_s=self.human.poll_s)
+        reentry = self._checked_reentry(RequestKind.MANUAL_FIX, decision, stage, reentry)
+        try:
+            remote = self.ws.fetch(
+                self.job.repository_url, branch, username=publisher.username, token_file=publisher.token_file
+            )
+            self.ws.fast_forward(remote)
+            diverged = self.ws.head() != remote
+        except Exception:
+            diverged = True
+        if diverged:
+            error = f"{branch} does not descend from the pushed commit {pushed[:12]}"
+            return self._fail_run(stage, error, reset_to=pushed)
+        gate = check_diff(
+            self.ws, pushed, allowed=("**",), protected=self._push_protected(), ignorable=self.paths.ignorable
+        )
+        if not gate.passed:
+            return self._fail_run(stage, "human changes refused: " + "; ".join(gate.findings), reset_to=pushed)
+        changed = {c.path for c in self.ws.changed_paths(pushed)}
+        self.human_paths |= changed
+        self.client.log(
+            self.run_id, stage, "info", f"took {len(changed)} file(s) changed by hand; resuming at {reentry}"
+        )
+        self.parents[remote] = pushed
+        self.last_pushed = self.checkpoint = remote  # the human's commits are on the remote: the new baseline
+        for later in stages_from(reentry):
+            self.stage_checkpoints.pop(later, None)
+        self.queue = list(stages_from(reentry))
+        return None
 
     def _failed(self, report: StageReport) -> RunStatus:
         _reset(self.ws, self.checkpoint)

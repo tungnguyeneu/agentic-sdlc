@@ -1,6 +1,6 @@
 """Test-only ControlPlaneClient and Workspace fakes."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +8,10 @@ from app.core.human import HumanDecision, HumanReply, HumanRequest, RequestStatu
 from app.core.states import RunStatus, Stage
 from app.worker.client import JobSpec, StageReport
 from app.workspace.base import ChangedPath
+
+# A scripted reply: a decision, a request status, or a function of the request that returns one (to act in between,
+# e.g. push a human commit before answering).
+Scripted = HumanDecision | RequestStatus | Callable[[HumanRequest], "HumanDecision | RequestStatus"]
 
 
 class RecordingClient:
@@ -19,7 +23,7 @@ class RecordingClient:
         repository_url: str = "file:///r.git",
         base_branch: str = "main",
         autonomy: str = "supervised",
-        decisions: list[HumanDecision | RequestStatus] | None = None,
+        decisions: list[Scripted] | None = None,
         pr_url: str | None = "http://localhost:3000/sdlc/r/pulls/1",
     ) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -73,6 +77,8 @@ class RecordingClient:
         if not self.decisions:
             raise AssertionError(f"no scripted reply for request {request_id}: {self.requests[-1]}")
         scripted = self.decisions.pop(0)
+        if callable(scripted):
+            scripted = scripted(self.requests[request_id - 1])
         if isinstance(scripted, RequestStatus):
             return HumanReply(scripted)
         return HumanReply(RequestStatus.DECIDED, scripted)
