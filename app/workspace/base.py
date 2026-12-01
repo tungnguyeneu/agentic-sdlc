@@ -53,6 +53,10 @@ class Workspace(Protocol):
 
     def push(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> None: ...
 
+    def read_at(self, rev: str, path: str, *, max_bytes: int) -> bytes | None:
+        """The file's bytes at `rev` (at most `max_bytes + 1`, so a caller sees it was cut); None if absent."""
+        ...
+
     def fetch(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         """Fetch `branch` from `url` into `refs/sdlc/remote`; returns its SHA."""
         ...

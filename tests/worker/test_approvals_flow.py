@@ -87,7 +87,7 @@ def test_supervised_asks_plan_and_tests(tmp_path: Path) -> None:
     assert plan_request.artifacts == (("plan.json", 1),)
     assert plan_request.options == (D.APPROVE, D.EDIT, D.REQUEST_CHANGES, D.REJECT)
     assert plan_request.summary.startswith("Plan: ")
-    assert tests_request.artifacts == (("tests.diff", 1),)
+    assert tests_request.artifacts == (("tests.diff", 1), ("changes.json", 1))
     assert tests_request.options == (D.APPROVE, D.REQUEST_CHANGES)
     assert tests_request.checkpoint_sha is not None
     assert client.names("finish_run") == [(1, RunStatus.DONE, None)]

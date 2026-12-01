@@ -157,3 +157,6 @@ class FakeWorkspace:
 
     def fast_forward(self, sha: str) -> None:
         pass
+
+    def read_at(self, rev: str, path: str, *, max_bytes: int) -> bytes | None:
+        return None

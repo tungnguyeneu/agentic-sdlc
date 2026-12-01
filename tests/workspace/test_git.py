@@ -200,3 +200,15 @@ def test_diff_text_truncates(tmp_path: Path) -> None:
     ws.commit_checkpoint("c")
     text, truncated = ws.diff_text(base, max_chars=100)
     assert len(text) <= 100 and truncated is True
+
+
+def test_read_at(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    assert ws.read_at(base, "README.md", max_bytes=100) == b"# sample\n"
+    assert ws.read_at(base, "missing.txt", max_bytes=100) is None
+    assert ws.read_at(base, "README.md", max_bytes=3) == b"# sa"  # max_bytes + 1: the caller sees it was cut
+    (ws.root / "README.md").write_text("changed\n")
+    ws.stage_all()
+    ws.commit_checkpoint("c")
+    assert ws.read_at("HEAD", "README.md", max_bytes=100) == b"changed\n"
+    assert ws.read_at(base, "README.md", max_bytes=100) == b"# sample\n"

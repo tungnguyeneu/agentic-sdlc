@@ -90,7 +90,9 @@ def test_pr_stage_pushes_after_approval(tmp_path: Path) -> None:
     assert status is RunStatus.DONE
     assert [r.kind for r in client.requests] == [RequestKind.PLAN, RequestKind.TESTS, RequestKind.PRE_PR]
     pre_pr = client.requests[-1]
-    assert pre_pr.artifacts == (("diff.patch", 1), ("pr.md", 1))
+    assert pre_pr.artifacts == (("diff.patch", 1), ("pr.md", 1), ("changes.json", 2))  # 1: tests approval
+    changes = [a[2] for a in client.names("put_artifact") if a[1] == "changes.json"][-1]
+    assert ".sdlc/plan.json" in changes.decode()
     assert pre_pr.options == (D.APPROVE, D.REQUEST_CHANGES, D.ABORT)
     assert run_git(["--git-dir", remote, "rev-list", "--count", "main..agent/wi-1"], tmp_path) == "1"
     assert run_git(["--git-dir", remote, "log", "-1", "--format=%s", "agent/wi-1"], tmp_path) == "Farewell"

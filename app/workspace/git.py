@@ -79,6 +79,12 @@ class GitWorkspace:
             extra_env=self._askpass_env(username, token_file),
         )
 
+    def read_at(self, rev: str, path: str, *, max_bytes: int) -> bytes | None:
+        result = git(["cat-file", "blob", f"{rev}:{path}"], cwd=self._root, home=self._state, check=False)
+        if result.returncode != 0:
+            return None
+        return result.stdout[: max_bytes + 1]
+
     def fetch(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         validate_repo_url(url)
         validate_branch_name(branch)

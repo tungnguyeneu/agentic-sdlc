@@ -39,6 +39,7 @@ from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
 from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.stacks.base import StackPack
+from app.worker.changes import collect_changes
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
 from app.worker.human import HumanLoop, RunEnded, answer_section, render_human_feedback, wait_for_human
 from app.worker.publish import Publisher, PushRejected, pr_text, publish
@@ -434,7 +435,7 @@ class _RunLoop:
         if stage is Stage.PLAN and RequestKind.PLAN in self.required:
             path = self.ws.root / PLAN_PATH
             content = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
-            artifacts = (("plan.json", self.plan_version),) if self.plan_version else ()
+            artifacts: tuple[tuple[str, int], ...] = (("plan.json", self.plan_version),) if self.plan_version else ()
             summary = f"Plan: {_plan_title(content) or '(no title)'}"
             return self._approve(RequestKind.PLAN, stage, content, artifacts, summary)
         if stage is Stage.TESTS and RequestKind.TESTS in self.required:
@@ -443,10 +444,18 @@ class _RunLoop:
             if self._still_valid(RequestKind.TESTS, content):
                 return None
             version = self.client.put_artifact(self.run_id, "tests.diff", content)
+            changes = self._store_changes(self.checkpoint_before(Stage.TESTS))
             files = sum(1 for line in diff.splitlines() if line.startswith("diff --git "))
             summary = f"Tests written: {files} file(s) changed"
-            return self._approve(RequestKind.TESTS, stage, content, (("tests.diff", version),), summary)
+            artifacts = (("tests.diff", version), ("changes.json", changes))
+            return self._approve(RequestKind.TESTS, stage, content, artifacts, summary)
         return None
+
+    def _store_changes(self, base: str) -> int:
+        """`changes.json` for the diff review: both texts of every file changed since `base`."""
+        pack = self.paths.pack
+        changes = collect_changes(self.ws, base, flagged=pack.dependency_files if pack is not None else ())
+        return self.client.put_artifact(self.run_id, "changes.json", json.dumps(changes).encode())
 
     def _still_valid(self, kind: RequestKind, content: bytes) -> bool:
         if self.approved.get(kind) != _sha256(content):
@@ -762,6 +771,7 @@ class _RunLoop:
             artifacts = (
                 ("diff.patch", self.client.put_artifact(self.run_id, "diff.patch", patch_bytes)),
                 ("pr.md", self.client.put_artifact(self.run_id, "pr.md", pr_md)),
+                ("changes.json", self._store_changes(self.base_sha)),
             )
             if RequestKind.PRE_PR in self.required:
                 end = self._approve(RequestKind.PRE_PR, stage, content, artifacts, f"Ready for PR: {title}")
