@@ -29,6 +29,14 @@ test('M6 scenario from the browser', async ({ page }) => {
   await page.getByRole('button', { name: 'Register', exact: true }).click();
   await expect(page.getByRole('link', { name: 'sample' })).toBeVisible();
 
+  // 1b. Repository settings: turn on the always-approve-tests gate and save; the reload shows it saved.
+  await page.getByRole('link', { name: 'sample' }).click();
+  await page.locator('p-checkbox[inputid="approveTests"]').click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#approveTests')).toBeChecked();
+
   // 2. Start a run; logs stream in; hostile request text is shown as text.
   await page.goto('/runs/new');
   await page.locator('p-select').first().click();
@@ -57,10 +65,15 @@ test('M6 scenario from the browser', async ({ page }) => {
   // 5. Pre-PR: a Monaco diff, a line comment, request changes at implement; then approve.
   await openPendingApproval(page, 'Pre-PR approval');
   await page.locator('.file', { hasText: '.sdlc/dummy/implement.md' }).click();
-  await expect(page.locator('.monaco-diff-editor')).toBeVisible();
+  const diff = page.locator('.monaco-diff-editor');
+  await expect(diff).toBeVisible();
+  const editor = await diff.elementHandle();
+  await page.locator('.monaco-diff-editor .modified .view-line').first().click();
   await page.locator('input.line-comment').fill('nit: wording');
+  await page.waitForTimeout(1500); // the editor must survive typing and polling (it was rebuilt on each tick)
+  expect(await editor!.evaluate((node) => node.isConnected)).toBe(true);
   await page.getByRole('button', { name: 'Comment on line' }).click();
-  await expect(page.locator('.comment-list')).toContainText('.sdlc/dummy/implement.md');
+  await expect(page.locator('.comment-list')).toContainText('.sdlc/dummy/implement.md:1');
   await expect(page.locator('#re-implement')).toBeChecked();
   await page.getByRole('button', { name: 'Request changes' }).click();
   await openPendingApproval(page, 'Pre-PR approval');

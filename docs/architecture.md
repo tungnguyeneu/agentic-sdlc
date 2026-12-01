@@ -358,7 +358,8 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
   (plain text with `nosniff`, read only from inside the artifact directory).
 - M7 public API: `GET /api/runs/{id}/logs?after=&limit=`, `GET /api/runs/{id}/events` (SSE: `log` events with
   the line id as `id:`, `run` events on state changes, keep-alive comments; honours `Last-Event-ID`; ends when the
-  run has ended or is parked), `POST /api/runs/{id}/cancel` (queued, waiting or parked runs only),
+  run has ended or is parked, or after 30 s with `retry: 1000` so the browser reconnects: uvicorn waits for open
+  connections before it shuts down or reloads), `POST /api/runs/{id}/cancel` (queued, waiting or parked runs only),
   `GET /api/repositories`, `GET /api/repositories/{id}`, `PATCH /api/repositories/{id}` (config validated).
 
 ## 10. Run state machine

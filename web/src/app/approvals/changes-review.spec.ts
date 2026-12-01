@@ -121,3 +121,13 @@ describe('ChangesReviewComponent diff models', () => {
     expect(before[1]).toEqual({ code: 'new', language: 'java' });
   });
 });
+
+describe('ChangesReviewComponent reselect', () => {
+  it('keeps the editor when the selected file is clicked again', async () => {
+    const { fixture, el, comments } = await render('tests');
+    select(fixture, el, 'build.gradle'); // already selected: flagged files come first
+    monacoStubState.modifiedLine = 7;
+    comment(fixture, el, 'pin the version');
+    expect(comments.at(-1)).toEqual([{ text: 'pin the version', file: 'build.gradle', line: 7 }]);
+  });
+});

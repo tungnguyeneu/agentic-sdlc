@@ -125,7 +125,9 @@ export class ChangesReviewComponent {
   draft = '';
 
   choose(f: ChangedFile): void {
-    this.editor = null;
+    if (f.path !== this.selected()?.path) {
+      this.editor = null; // a new diff editor comes with the new file (its onInit sets it)
+    }
     this.chosen.set(f);
   }
 
