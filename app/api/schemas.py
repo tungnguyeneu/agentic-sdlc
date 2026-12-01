@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.core.human import Decision, RequestKind, RequestStatus
+from app.core.mailbox import BODY_REQUIRED, MAX_BODY_CHARS, MessageStatus, MessageType
 from app.core.states import RunStatus, Stage
 from app.core.validation import validate_branch_name, validate_repo_url
 
@@ -95,6 +96,62 @@ class RunOut(BaseModel):
     request_text: str = ""
     run_branch: str | None = None
     repository_name: str = ""
+    job_kind: str = "initial"
+
+
+class FollowUpIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_text: Text = Field(min_length=1, max_length=20000)
+    entry_stage: Literal[Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT] = Stage.PLAN
+
+
+class JobOut(BaseModel):
+    id: int
+    kind: str
+    request_text: str
+    entry_stage: str
+    status: str
+    created_at: datetime
+    run_ids: list[int]
+
+
+class WorkItemOut(BaseModel):
+    id: int
+    repository_id: int
+    base_branch: str
+    branch: str | None
+    pr_url: str | None
+    jobs: list[JobOut]
+
+
+class MessageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: MessageType
+    body: Text = Field("", max_length=MAX_BODY_CHARS)
+
+    @model_validator(mode="after")
+    def _body_when_required(self) -> "MessageIn":
+        if self.type in BODY_REQUIRED and not self.body.strip():
+            raise ValueError(f"a {self.type} message needs a body")
+        return self
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    work_item_id: int
+    run_id: int | None
+    type: MessageType
+    body: str
+    sender: str
+    status: MessageStatus
+    note: str | None
+    created_at: datetime
+    delivered_at: datetime | None
+    settled_at: datetime | None
 
 
 class InlineCommentIn(BaseModel):

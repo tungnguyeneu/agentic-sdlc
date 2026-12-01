@@ -46,6 +46,7 @@ def to_run_out(run: Run) -> RunOut:
         request_text=run.job.request_text,
         run_branch=run.job.work_item.branch,
         repository_name=run.job.work_item.repository.name,
+        job_kind=run.job.kind,
     )
 
 
