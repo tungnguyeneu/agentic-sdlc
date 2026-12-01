@@ -56,6 +56,58 @@ export interface RunOut {
   request_text: string;
   run_branch: string | null;
   repository_name: string;
+  job_kind: string;
+}
+
+export type MessageType = 'info' | 'instruction' | 'pause' | 'resume' | 'cancel';
+export const MESSAGE_TYPES: readonly MessageType[] = ['info', 'instruction', 'pause', 'resume', 'cancel'];
+export const BODY_REQUIRED: readonly MessageType[] = ['info', 'instruction'];
+export const MAX_MESSAGE_CHARS = 20000;
+export type MessageStatus = 'pending' | 'delivered' | 'applied' | 'rejected';
+
+export interface MessageIn {
+  type: MessageType;
+  body: string;
+}
+
+export interface MessageOut {
+  id: number;
+  work_item_id: number;
+  run_id: number | null;
+  type: MessageType;
+  body: string;
+  sender: string;
+  status: MessageStatus;
+  note: string | null;
+  created_at: string;
+  delivered_at: string | null;
+  settled_at: string | null;
+}
+
+export const FOLLOW_UP_ENTRY: readonly Stage[] = ['plan', 'tests', 'implement'];
+
+export interface FollowUpIn {
+  request_text: string;
+  entry_stage: Stage;
+}
+
+export interface JobOut {
+  id: number;
+  kind: string;
+  request_text: string;
+  entry_stage: Stage;
+  status: RunStatus;
+  created_at: string;
+  run_ids: number[];
+}
+
+export interface WorkItemOut {
+  id: number;
+  repository_id: number;
+  base_branch: string;
+  branch: string | null;
+  pr_url: string | null;
+  jobs: JobOut[];
 }
 
 export interface RunCreate {

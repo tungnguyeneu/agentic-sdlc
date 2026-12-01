@@ -28,6 +28,7 @@ function run(extra: Partial<RunOut> = {}): RunOut {
     request_text: HOSTILE,
     run_branch: 'agent/wi-5',
     repository_name: 'sample',
+    job_kind: 'initial',
     ...extra,
   };
 }
@@ -39,7 +40,10 @@ async function render(r: RunOut, events: RunEvent[] = []): Promise<HTMLElement> 
       provideRouter([]),
       MessageService,
       ConfirmationService,
-      { provide: ApiService, useValue: { run: () => of(r), artifacts: () => of([]), cancelRun: () => of(r) } },
+      {
+        provide: ApiService,
+        useValue: { run: () => of(r), artifacts: () => of([]), cancelRun: () => of(r), messages: () => of([]) },
+      },
       { provide: RUN_EVENTS, useValue: () => of(...events) },
     ],
   });
@@ -73,5 +77,14 @@ describe('RunPage', () => {
     expect((await render(run({ status: 'AWAITING_APPROVAL' }))).querySelector('.cancel')).not.toBeNull();
     TestBed.resetTestingModule();
     expect((await render(run({ status: 'RUNNING' }))).querySelector('.cancel')).toBeNull();
+  });
+
+  it('links the work item and offers a follow-up only when the run ended DONE or FAILED', async () => {
+    const el = await render(run({ status: 'DONE' }));
+    expect(el.querySelector('a.work-item-link')?.getAttribute('href')).toBe('/work-items/5');
+    expect(el.querySelector('sdlc-follow-up-form')).not.toBeNull();
+    expect(el.querySelector('sdlc-mailbox-panel')).not.toBeNull();
+    TestBed.resetTestingModule();
+    expect((await render(run({ status: 'RUNNING' }))).querySelector('sdlc-follow-up-form')).toBeNull();
   });
 });

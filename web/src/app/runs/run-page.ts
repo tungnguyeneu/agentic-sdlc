@@ -14,13 +14,27 @@ import { ArtifactOut, CANCELLABLE, LogLine, RunOut } from '../api/models';
 import { RUN_EVENTS } from '../api/run-events';
 import { ArtifactViewer } from '../shared/artifact-viewer';
 import { statusSeverity } from '../shared/status';
+import { FollowUpForm } from './follow-up-form';
+import { MailboxPanel } from './mailbox-panel';
 import { timelineRows } from './timeline';
 
 export const MAX_LOG_LINES = 5000;
 
 @Component({
   selector: 'sdlc-run-page',
-  imports: [RouterLink, DatePipe, DecimalPipe, Button, ConfirmDialog, Dialog, TableModule, Tag, ArtifactViewer],
+  imports: [
+    RouterLink,
+    DatePipe,
+    DecimalPipe,
+    Button,
+    ConfirmDialog,
+    Dialog,
+    TableModule,
+    Tag,
+    ArtifactViewer,
+    FollowUpForm,
+    MailboxPanel,
+  ],
   template: `
     <p-confirmdialog />
     @if (run(); as r) {
@@ -29,6 +43,9 @@ export const MAX_LOG_LINES = 5000;
         <div class="meta">
           <span>{{ r.repository_name }}</span>
           <span>branch <code>{{ r.run_branch }}</code></span>
+          <a class="work-item-link" [routerLink]="['/work-items', r.work_item_id]">
+            work item {{ r.work_item_id }} ({{ r.job_kind }} job)
+          </a>
           @if (r.current_stage) {
             <span>stage {{ r.current_stage }}</span>
           }
@@ -52,6 +69,14 @@ export const MAX_LOG_LINES = 5000;
           <p class="error">{{ message() }}</p>
         }
       </header>
+
+      <h3>Mailbox</h3>
+      <sdlc-mailbox-panel [workItemId]="r.work_item_id" [refresh]="runEvents()" />
+
+      @if (followUpAllowed()) {
+        <h3>Follow-up job</h3>
+        <sdlc-follow-up-form [run]="r" />
+      }
 
       <h3>Stages</h3>
       <p-table [value]="rows()" size="small">
@@ -126,6 +151,9 @@ export class RunPage implements OnInit {
   readonly message = signal('');
   readonly rows = computed(() => timelineRows(this.run()?.stages ?? []));
   readonly cancellable = computed(() => CANCELLABLE.includes(this.run()?.status ?? 'DONE'));
+  readonly followUpAllowed = computed(() => ['DONE', 'FAILED'].includes(this.run()?.status ?? ''));
+  /** Counts run events other than log lines: the mailbox reloads on each. */
+  readonly runEvents = signal(0);
   readonly severity = statusSeverity;
   private atBottom = true;
 
@@ -140,6 +168,7 @@ export class RunPage implements OnInit {
           this.scrollSoon();
         } else {
           this.reload(runId);
+          this.runEvents.update((n) => n + 1);
         }
       });
   }

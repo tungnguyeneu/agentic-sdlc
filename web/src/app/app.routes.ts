@@ -6,6 +6,10 @@ export const routes: Routes = [
   { path: 'runs/new', loadComponent: () => import('./runs/new-run').then((m) => m.NewRun) },
   { path: 'runs/:id', loadComponent: () => import('./runs/run-page').then((m) => m.RunPage) },
   {
+    path: 'work-items/:id',
+    loadComponent: () => import('./work-items/work-item-page').then((m) => m.WorkItemPage),
+  },
+  {
     path: 'repositories',
     loadComponent: () => import('./repositories/repositories-list').then((m) => m.RepositoriesList),
   },

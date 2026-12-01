@@ -6,7 +6,10 @@ import {
   ApprovalOut,
   ArtifactOut,
   DecisionIn,
+  FollowUpIn,
   LogLine,
+  MessageIn,
+  MessageOut,
   RepositoryCreate,
   RepositoryOut,
   RepositoryUpdate,
@@ -14,6 +17,7 @@ import {
   RunCreate,
   RunOut,
   RunStatus,
+  WorkItemOut,
 } from './models';
 
 /** The public API (`/api/...`): the UI's only contract with the control plane. */
@@ -62,6 +66,22 @@ export class ApiService {
 
   decide(id: number, body: DecisionIn): Observable<ApprovalOut> {
     return this.http.post<ApprovalOut>(`/api/approvals/${id}/decision`, body);
+  }
+
+  workItem(id: number): Observable<WorkItemOut> {
+    return this.http.get<WorkItemOut>(`/api/work-items/${id}`);
+  }
+
+  createFollowUp(workItemId: number, body: FollowUpIn): Observable<RunOut> {
+    return this.http.post<RunOut>(`/api/work-items/${workItemId}/jobs`, body);
+  }
+
+  messages(workItemId: number): Observable<MessageOut[]> {
+    return this.http.get<MessageOut[]>(`/api/work-items/${workItemId}/messages`);
+  }
+
+  postMessage(workItemId: number, body: MessageIn): Observable<MessageOut> {
+    return this.http.post<MessageOut>(`/api/work-items/${workItemId}/messages`, body);
   }
 
   repositories(): Observable<RepositoryOut[]> {
