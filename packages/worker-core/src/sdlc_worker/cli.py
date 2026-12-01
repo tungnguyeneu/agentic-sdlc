@@ -13,7 +13,9 @@ from pathlib import Path
 import httpx
 
 from sdlc_worker.http_client import HttpControlPlaneClient, redact
+from sdlc_worker.prompts import PromptError, check_all, default_common_dir
 from sdlc_worker.settings import WorkerSettings
+from sdlc_worker.stacks.registry import available_stacks, get_pack
 from sdlc_worker.wiring import build_worker
 
 
@@ -27,6 +29,13 @@ def _secret_values(settings: WorkerSettings, token_file: Path) -> list[str]:
         if path is not None and path.is_file():
             values.append(path.read_text().strip())
     return [v for v in values if v]
+
+
+def check_prompts(settings: WorkerSettings) -> None:
+    """Every step's prompts load, for the common files and each installed stack (raises `PromptError`)."""
+    common = settings.prompts_dir / "common" if settings.prompts_dir is not None else default_common_dir()
+    for stack in available_stacks():
+        check_all(common, get_pack(stack).prompts_dir(), stack_name=stack)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     if home:
         Path(home).mkdir(parents=True, exist_ok=True)  # in a container HOME is on the /tmp tmpfs
     settings = WorkerSettings()
+    try:
+        check_prompts(settings)
+    except PromptError as exc:
+        print(f"worker prompts are broken: {exc}", file=sys.stderr)
+        return 1
     token_file = Path(args.token_file)
     secrets = _secret_values(settings, token_file)
     http = make_http(args.control_plane)

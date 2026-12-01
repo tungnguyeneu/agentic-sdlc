@@ -1,5 +1,4 @@
-role: test_writer
+role: implementer
 version: 2
-prompt: test_writer.md
 tools: [file_editor, glob, grep, run_command, ask_human]
-max_iterations: 120
+max_iterations: 150

@@ -29,6 +29,7 @@ class WorkerSettings(BaseSettings):
     sonar_edition: Literal["community", "enterprise"] = "community"
     sonar_token_file: Path | None = None
     sonar_task_timeout_s: float = Field(300, gt=0)
+    prompts_dir: Path | None = None  # holds common/<step>/...; None: the checkout's prompts/ (images set it)
 
     @field_validator(
         "llm_model",
@@ -40,6 +41,7 @@ class WorkerSettings(BaseSettings):
         "sonar_token_file",
         "git_token_file",
         "java_home",
+        "prompts_dir",
         mode="before",
     )
     @classmethod

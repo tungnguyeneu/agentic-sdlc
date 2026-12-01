@@ -52,13 +52,14 @@ def run_kwargs(settings: WorkerSettings, pack: StackPack) -> dict[str, Any]:
             build_tool=functools.partial(resolve_build_tool, pack),
             red_gate=make_red_gate(pack, work_dir=work_dir, java_home=java_home),
             formatter=make_formatter(pack, work_dir=work_dir, java_home=java_home),
+            prompts_dir=settings.prompts_dir,
         )
         handlers = make_agent_handlers(deps)
     return {
         "pack": pack,
         "gate_runner": make_gate_runner(pack, work_dir=work_dir, java_home=java_home, settings=settings),
         "handlers": handlers,
-        "triage": make_triage(settings),
+        "triage": make_triage(settings, pack),
         "human": HumanLoop(),
         "publisher": publisher(settings),
     }

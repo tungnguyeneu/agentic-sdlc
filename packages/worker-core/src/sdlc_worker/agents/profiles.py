@@ -1,16 +1,12 @@
-"""Agent profiles: versioned YAML per role plus a Markdown prompt (architecture §4, M4 design decision 5).
+"""Agent profiles: a versioned `profile.yaml` per step plus its system prompt (architecture §4); both are loaded by
+`sdlc_worker.prompts` from the prompt files.
 
 Write paths, protected paths and commands are not in the YAML: the worker binds them from the stack pack at run time.
 """
 
-from pathlib import Path
 from typing import Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-PROFILES_DIR = Path(__file__).parent / "profiles"
-PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 ToolName = Literal["file_editor", "glob", "grep", "run_command", "submit_review", "ask_human"]
 
@@ -20,7 +16,7 @@ class AgentProfile(BaseModel):
 
     role: str
     version: int = Field(ge=1)
-    prompt: str
+    system: str = ""  # system.md plus the rules, set by the prompt loader
     tools: tuple[ToolName, ...]
     max_iterations: int = Field(100, ge=1)
     model: str | None = None  # None: the SDLC_LLM_MODEL setting
@@ -61,9 +57,4 @@ class AgentProfile(BaseModel):
         )
 
     def system_text(self) -> str:
-        return (PROMPTS_DIR / self.prompt).read_text()
-
-
-def load_profile(role: str) -> AgentProfile:
-    raw = yaml.safe_load((PROFILES_DIR / f"{role}.yaml").read_text())
-    return AgentProfile.model_validate(raw)
+        return self.system

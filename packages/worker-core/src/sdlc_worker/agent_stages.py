@@ -15,13 +15,13 @@ from sdlc_contract.client import StageReport
 from sdlc_contract.plan import PlanDoc
 from sdlc_contract.states import Stage
 from sdlc_worker.agents.base import AgentEvent, AgentResult, AgentRunner
-from sdlc_worker.agents.profiles import load_profile
 from sdlc_worker.agents.review import ReviewDoc
 from sdlc_worker.gates.base import GateResult
 from sdlc_worker.gates.plan import PLAN_PATH, check_plan, plan_protected
 from sdlc_worker.gates.process import CommandResult
 from sdlc_worker.gates.review import review_verdict
 from sdlc_worker.pipeline import AgentQuestion, StageContext, StageHandler, StageOutcome
+from sdlc_worker.prompts import StepPrompts, default_common_dir, load_step
 from sdlc_worker.stacks.base import StackPack
 
 RunnerFactory = Callable[[StageContext, str], AgentRunner]
@@ -46,6 +46,11 @@ class AgentStageDeps:
     build_tool: Callable[[StageContext], str]
     red_gate: RedGate
     formatter: Callable[[StageContext, str], CommandResult] | None = None
+    prompts_dir: Path | None = None  # holds common/<step>/; None: the checkout's prompts/ (see sdlc_worker.prompts)
+
+    def prompts(self, step: str, stack: str) -> StepPrompts:
+        common = (self.prompts_dir / "common") if self.prompts_dir is not None else default_common_dir()
+        return load_step(step, common, self.pack.prompts_dir(), stack_name=stack)
 
 
 class _Usage(TypedDict):
@@ -96,7 +101,7 @@ def _usage(result: AgentResult) -> _Usage:
 def _run_agent(
     ctx: StageContext,
     deps: AgentStageDeps,
-    role: str,
+    step: str,
     prompt: str,
     *,
     review_output: Path | None = None,
@@ -104,7 +109,9 @@ def _run_agent(
     log_prefix: str | None = None,
 ) -> tuple[AgentResult, StageReport]:
     """Runs the role's agent with the stage policy from the pack. The report is failed unless the agent finished."""
-    profile = load_profile(role)
+    prompts = deps.prompts(step, ctx.job.stack)
+    ctx.client.log(ctx.job.run_id, ctx.stage, "info", f"prompt files: {prompts.hashes_line()}")
+    profile = prompts.profile
     commands = deps.pack.agent_commands(deps.build_tool(ctx)) if "run_command" in profile.tools else ()
     question_output = None
     if "ask_human" in profile.tools:
@@ -161,19 +168,19 @@ def _paths_section(deps: AgentStageDeps) -> str:
 
 
 def plan_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
-    schema = json.dumps(PlanDoc.model_json_schema(), indent=2)
-    return (
-        f"# Request\n\n{ctx.job.request_text}\n\n"
-        f"# Output\n\nWrite {PLAN_PATH} with this JSON schema, then call finish.\n\n```json\n{schema}\n```\n"
-        f"{_paths_section(deps)}"
-        f"{_previous_section(ctx)}"
-        f"{_feedback_section(ctx)}"
+    return deps.prompts("plan", ctx.job.stack).render(
+        request=ctx.job.request_text,
+        plan_path=PLAN_PATH,
+        plan_schema=json.dumps(PlanDoc.model_json_schema(), indent=2),
+        paths=_paths_section(deps),
+        previous=_previous_section(ctx),
+        feedback=_feedback_section(ctx),
     )
 
 
 def _plan_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
-        result, report = _run_agent(ctx, deps, "planner", plan_prompt(ctx, deps))
+        result, report = _run_agent(ctx, deps, "plan", plan_prompt(ctx, deps))
         if not report.passed:
             return report
         gate, _doc = check_plan(ctx.workspace.root)
@@ -189,14 +196,14 @@ def _plan_text(ctx: StageContext) -> str:
 
 
 def tests_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
-    build = " ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv)
-    return (
-        f"# Request\n\n{ctx.job.request_text}\n\n"
-        f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
-        f"# Stub body\n\n`{deps.pack.stub_body}`\n\n"
-        f"# Build command\n\n`{build}`\n"
-        f"{_previous_section(ctx)}"
-        f"{_feedback_section(ctx)}"
+    return deps.prompts("tests", ctx.job.stack).render(
+        request=ctx.job.request_text,
+        plan_path=PLAN_PATH,
+        plan=_plan_text(ctx),
+        stub_body=deps.pack.stub_body,
+        build=" ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv),
+        previous=_previous_section(ctx),
+        feedback=_feedback_section(ctx),
     )
 
 
@@ -221,7 +228,7 @@ def _format(ctx: StageContext, deps: AgentStageDeps, result: AgentResult) -> Sta
 def _tests_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
         deps.red_gate.prepare(ctx)
-        result, report = _run_agent(ctx, deps, "test_writer", tests_prompt(ctx, deps))
+        result, report = _run_agent(ctx, deps, "tests", tests_prompt(ctx, deps))
         if not report.passed:
             return report
         formatted = _format(ctx, deps, result)
@@ -236,20 +243,19 @@ def _tests_stage(deps: AgentStageDeps) -> StageHandler:
 
 
 def implement_prompt(ctx: StageContext, deps: AgentStageDeps) -> str:
-    build = " ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv)
-    return (
-        f"# Request\n\n{ctx.job.request_text}\n\n"
-        f"# Plan ({PLAN_PATH})\n\n```json\n{_plan_text(ctx)}\n```\n\n"
-        f"# Build command\n\n`{build}`\n\n"
-        "# Rules\n\nDo not edit tests. Make the failing tests pass by implementing the stubs and the plan.\n"
-        f"{_previous_section(ctx)}"
-        f"{_feedback_section(ctx)}"
+    return deps.prompts("implement", ctx.job.stack).render(
+        request=ctx.job.request_text,
+        plan_path=PLAN_PATH,
+        plan=_plan_text(ctx),
+        build=" ".join(deps.pack.gate("build", deps.build_tool(ctx)).argv),
+        previous=_previous_section(ctx),
+        feedback=_feedback_section(ctx),
     )
 
 
 def _implement_stage(deps: AgentStageDeps) -> StageHandler:
     def handle(ctx: StageContext) -> StageReport | StageOutcome:
-        result, report = _run_agent(ctx, deps, "implementer", implement_prompt(ctx, deps))
+        result, report = _run_agent(ctx, deps, "implement", implement_prompt(ctx, deps))
         if not report.passed:
             return report
         return _format(ctx, deps, result) or report
@@ -264,23 +270,26 @@ def _fence(text: str, info: str = "") -> str:
     return f"{fence}{info}\n{text}\n{fence}\n"
 
 
-def review_prompt(ctx: StageContext, diff: str, truncated: bool, criteria_ids: Sequence[str]) -> str:
+def review_prompt(
+    ctx: StageContext, deps: AgentStageDeps, diff: str, truncated: bool, criteria_ids: Sequence[str]
+) -> str:
     changed = "".join(f"- {c.path} ({c.status})\n" for c in ctx.workspace.changed_paths(ctx.base_sha)) or "(none)\n"
     note = (
         f"\nThe diff is truncated at {MAX_REVIEW_DIFF_CHARS} characters; read the changed files for the rest.\n"
         if truncated
         else ""
     )
-    criteria = ", ".join(criteria_ids) or "(none: submit an empty criteria list)"
-    return (
-        f"# Request\n\n{ctx.job.request_text}\n\n"
-        f"# Plan ({PLAN_PATH})\n\n{_fence(_plan_text(ctx), 'json')}\n"
-        f"# Run base\n\n`{ctx.base_sha}`\n\n"
-        f"# Changed files\n\n{changed}\n"
-        f"# Diff\n\n{_fence(diff, 'diff')}{note}\n"
-        f"# Criteria to judge\n\n{criteria}\n"
-        f"{_previous_section(ctx)}"
-        f"{_feedback_section(ctx)}"
+    return deps.prompts("review", ctx.job.stack).render(
+        request=ctx.job.request_text,
+        plan_path=PLAN_PATH,
+        plan_block=_fence(_plan_text(ctx), "json"),
+        run_base=ctx.base_sha,
+        changed=changed,
+        diff_block=_fence(diff, "diff"),
+        truncated_note=note,
+        criteria=", ".join(criteria_ids) or "(none: submit an empty criteria list)",
+        previous=_previous_section(ctx),
+        feedback=_feedback_section(ctx),
     )
 
 
@@ -302,7 +311,7 @@ def _review_stage(deps: AgentStageDeps) -> StageHandler:
             )
         criteria_ids = [c.id for c in plan.acceptance_criteria]
         diff, truncated = ctx.workspace.diff_text(ctx.base_sha, max_chars=MAX_REVIEW_DIFF_CHARS)
-        prompt = review_prompt(ctx, diff, truncated, criteria_ids)
+        prompt = review_prompt(ctx, deps, diff, truncated, criteria_ids)
         usage: _Usage = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
         for i in range(1, REVIEW_ATTEMPTS + 1):
             output = ctx.workspace.state_dir / f"review-{ctx.attempt}-{i}.json"
@@ -311,7 +320,7 @@ def _review_stage(deps: AgentStageDeps) -> StageHandler:
             result, report = _run_agent(
                 ctx,
                 deps,
-                "reviewer",
+                "review",
                 prompt,
                 review_output=output,
                 criteria_ids=criteria_ids,

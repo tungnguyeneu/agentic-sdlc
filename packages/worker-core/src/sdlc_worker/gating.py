@@ -23,6 +23,7 @@ from sdlc_worker.gates.red import red_baseline, run_red_gate
 from sdlc_worker.gates.sonar import run_sonar_gate
 from sdlc_worker.gates.sonar_api import SonarClient
 from sdlc_worker.pipeline import GateRunner, StageContext, TriageFn
+from sdlc_worker.prompts import default_common_dir, load_step
 from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.stacks.base import GateName, StackPack
 from sdlc_worker.workspaces import repo_cache_dir
@@ -192,8 +193,9 @@ def make_runner_factory(
     return make
 
 
-def make_triage(settings: WorkerSettings) -> TriageFn | None:
-    """Failure triage on a failed build gate (opt-in per repository); None while agent stages are off."""
+def make_triage(settings: WorkerSettings, pack: StackPack | None = None) -> TriageFn | None:
+    """Failure triage on a failed build gate (opt-in per repository); None while agent stages are off. Its prompts
+    are the `triage` step's files (common, then `pack`'s)."""
     if settings.llm_model is None:
         return None
     model = settings.llm_model
@@ -213,6 +215,11 @@ def make_triage(settings: WorkerSettings) -> TriageFn | None:
             else settings.llm_output_cost_per_mtok / per_mtok,
         )
         diff = ctx.workspace.diff_text(ctx.base_sha, max_chars=MAX_TRIAGE_DIFF_CHARS)[0]
-        return classify_failure(llm, request=ctx.job.request_text, feedback_md=gate.feedback_md, diff=diff)
+        common = settings.prompts_dir / "common" if settings.prompts_dir is not None else default_common_dir()
+        stack = pack.prompts_dir() if pack is not None else None
+        prompts = load_step("triage", common, stack, stack_name=ctx.job.stack)
+        return classify_failure(
+            llm, request=ctx.job.request_text, feedback_md=gate.feedback_md, diff=diff, prompts=prompts
+        )
 
     return triage

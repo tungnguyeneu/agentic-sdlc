@@ -49,3 +49,16 @@ def test_cli_crash_returns_1_and_redacts(
     assert cli.main(argv) == 1
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "secret-run-token" not in err
+
+
+def test_cli_refuses_broken_prompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sdlc_worker.cli import main
+
+    (tmp_path / "common" / "plan").mkdir(parents=True)  # no profile, system or task files
+    monkeypatch.setenv("SDLC_PROMPTS_DIR", str(tmp_path))
+    token = tmp_path / "token"
+    token.write_text("t\n")
+    assert main(["--run-id", "3", "--control-plane", "http://127.0.0.1:1", "--token-file", str(token)]) == 1
+    assert "worker prompts are broken" in capsys.readouterr().err

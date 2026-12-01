@@ -1,0 +1,4 @@
+role: triage
+version: 1
+tools: []
+max_iterations: 1

@@ -37,6 +37,11 @@ class StackPack(Protocol):
     @property
     def ignorable(self) -> tuple[str, ...]: ...
 
+    def prompts_dir(self) -> Path | None:
+        """The stack's prompt files (`<step>/profile.yaml|system.md|task.md|rules/*.md`), shipped with the pack;
+        they replace or add to `prompts/common`. None: the common prompts only."""
+        ...
+
     @property
     def source_roots(self) -> tuple[str, ...]: ...
 

@@ -1,6 +1,5 @@
 role: reviewer
 version: 1
-prompt: reviewer.md
 tools: [file_editor, glob, grep, submit_review]
 max_iterations: 60
 read_only: true

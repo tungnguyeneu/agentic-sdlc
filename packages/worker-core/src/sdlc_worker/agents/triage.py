@@ -14,16 +14,10 @@ from sdlc_worker.agents.base import AgentUsage
 if TYPE_CHECKING:
     from openhands.sdk.llm import LLM
 
+    from sdlc_worker.prompts import StepPrompts
+
 MAX_TRIAGE_DIFF_CHARS = 30_000
 MAX_TRIAGE_FEEDBACK_CHARS = 30_000
-
-TRIAGE_PROMPT = """You classify why a build failed after an agent changed a repository. Answer with JSON only:
-{"category": "<impl_bug | test_bug | spec_ambiguity | env_issue>", "reason": "<one or two sentences>"}
-
-- impl_bug: the implementation is wrong or incomplete; the tests are right.
-- test_bug: a test is wrong (it contradicts the request or tests something the request does not ask for).
-- spec_ambiguity: the request is unclear or contradictory, so neither side can be called wrong.
-- env_issue: the failure comes from the environment (network, dependency download, JDK, timeouts), not the code."""
 
 
 class Triage(BaseModel):
@@ -38,16 +32,21 @@ def _json_text(text: str) -> str:
     return (match[1] if match else text).strip()
 
 
-def classify_failure(llm: "LLM", *, request: str, feedback_md: str, diff: str) -> tuple[Triage | None, AgentUsage]:
+def classify_failure(
+    llm: "LLM", *, request: str, feedback_md: str, diff: str, prompts: "StepPrompts | None" = None
+) -> tuple[Triage | None, AgentUsage]:
+    """One LLM call with the `triage` step's prompts (default: the common ones)."""
     from openhands.sdk.llm import Message, TextContent
 
-    user = (
-        f"# Request\n\n{request}\n\n# Build failure\n\n{feedback_md[:MAX_TRIAGE_FEEDBACK_CHARS]}\n\n"
-        f"# Diff against the run base\n\n{diff[:MAX_TRIAGE_DIFF_CHARS]}\n"
+    from sdlc_worker.prompts import default_common_dir, load_step
+
+    prompts = prompts or load_step("triage", default_common_dir(), None)
+    user = prompts.render(
+        request=request, failure=feedback_md[:MAX_TRIAGE_FEEDBACK_CHARS], diff=diff[:MAX_TRIAGE_DIFF_CHARS]
     )
     response = llm.completion(
         [
-            Message(role="system", content=[TextContent(text=TRIAGE_PROMPT)]),
+            Message(role="system", content=[TextContent(text=prompts.system)]),
             Message(role="user", content=[TextContent(text=user)]),
         ]
     )

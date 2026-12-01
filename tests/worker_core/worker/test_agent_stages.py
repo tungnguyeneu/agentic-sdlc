@@ -280,9 +280,9 @@ def _review_ctx(tmp_path: Path, *, attempt: int = 1) -> StageContext:
 
 
 def test_reviewer_profile_loads() -> None:
-    from sdlc_worker.agents.profiles import load_profile
+    from tests.worker_core.agents.test_profiles import load_profile
 
-    profile = load_profile("reviewer")
+    profile = load_profile("review")
     assert profile.read_only and "submit_review" in profile.tools and "run_command" not in profile.tools
     assert "submit_review" in profile.system_text()
 
@@ -291,10 +291,10 @@ def test_review_prompt_contains_diff_and_criteria(tmp_path: Path) -> None:
     from sdlc_worker.agent_stages import review_prompt
 
     ctx = _review_ctx(tmp_path)
-    prompt = review_prompt(ctx, "diff --git a/A.java b/A.java\n+x", False, ["AC-1", "AC-2"])
+    prompt = review_prompt(ctx, _deps(FakeRunner()), "diff --git a/A.java b/A.java\n+x", False, ["AC-1", "AC-2"])
     assert "# Diff" in prompt and "+x" in prompt and "AC-1, AC-2" in prompt and "# Run base" in prompt
     assert "truncated" not in prompt
-    assert "truncated" in review_prompt(ctx, "d", True, ["AC-1"])
+    assert "truncated" in review_prompt(ctx, _deps(FakeRunner()), "d", True, ["AC-1"])
 
 
 def test_review_stage_passes(tmp_path: Path) -> None:
@@ -400,9 +400,9 @@ def test_review_prompt_carries_human_notes(tmp_path: Path) -> None:
     from sdlc_worker.agent_stages import review_prompt
 
     ctx = dataclasses.replace(_review_ctx(tmp_path), feedback="## Notes from humans\n\nuse UTC\n")
-    prompt = review_prompt(ctx, "d", False, ["AC-1"])
+    prompt = review_prompt(ctx, _deps(FakeRunner()), "d", False, ["AC-1"])
     assert "## Notes from humans" in prompt and "use UTC" in prompt
-    assert "# Feedback" not in review_prompt(_review_ctx(tmp_path / "b"), "d", False, ["AC-1"])
+    assert "# Feedback" not in review_prompt(_review_ctx(tmp_path / "b"), _deps(FakeRunner()), "d", False, ["AC-1"])
 
 
 def test_prompts_show_earlier_jobs_only_when_there_are_some(tmp_path: Path) -> None:
@@ -426,3 +426,13 @@ def test_plan_prompt_lists_the_paths_later_stages_may_change(tmp_path: Path) -> 
     assert "# Paths each stage may change" in prompt
     assert "- tests: src/test/**, src/main/**" in prompt
     assert "- implement: src/main/**, build.gradle, build.gradle.kts, pom.xml, README.md, docs/**" in prompt
+
+
+def test_prompt_hashes_are_logged(tmp_path: Path) -> None:
+    runner = FakeRunner(script=_write_plan(VALID))  # type: ignore[arg-type]
+    ctx = _ctx(tmp_path, Stage.PLAN)
+    make_agent_handlers(_deps(runner))[Stage.PLAN](ctx)
+    logs = [args[3] for name, args in ctx.client.calls if name == "log"]  # type: ignore[attr-defined]
+    line = next(text for text in logs if text.startswith("prompt files: "))
+    assert "common/plan/profile.yaml=" in line and "common/plan/system.md=" in line and "common/plan/task.md=" in line
+    assert all(len(part.split("=")[1]) == 12 for part in line.removeprefix("prompt files: ").split(", "))

@@ -8,9 +8,10 @@ from pydantic import SecretStr
 
 from sdlc_worker.agents.base import AgentEvent, InboxNote
 from sdlc_worker.agents.openhands.runner import OpenHandsRunner
-from sdlc_worker.agents.profiles import AgentProfile, load_profile
+from sdlc_worker.agents.profiles import AgentProfile
 from sdlc_worker.gates.process import build_env
 from tests.worker_core.agents.llm import finish, tool_call
+from tests.worker_core.agents.test_profiles import load_profile
 
 SECRET = "k-SECRET"
 
@@ -29,7 +30,7 @@ def _runner(tmp_path: Path, llm: LLM) -> OpenHandsRunner:
 
 
 def _profile(max_iterations: int = 20) -> AgentProfile:
-    profile = load_profile("implementer").bind(
+    profile = load_profile("implement").bind(
         writable=("**",), protected=(), commands=(), question_output="/nonexistent/question.json"
     )
     return profile.model_copy(update={"max_iterations": max_iterations})
@@ -143,7 +144,6 @@ def test_reviewer_cannot_write_in_conversation(tmp_path: Path) -> None:
         {
             "role": "reviewer",
             "version": 1,
-            "prompt": "planner.md",
             "tools": ("file_editor", "glob", "grep", "submit_review"),
             "read_only": True,
         }
@@ -168,7 +168,7 @@ def test_ask_human_in_conversation(tmp_path: Path) -> None:
     """The planner's ask_human call goes through the SDK and records the question outside the repository."""
     repo = _repo(tmp_path)
     out = tmp_path / "state" / "question-plan-1.json"
-    profile = load_profile("planner").bind(writable=("**",), protected=(), commands=(), question_output=str(out))
+    profile = load_profile("plan").bind(writable=("**",), protected=(), commands=(), question_output=str(out))
     llm = TestLLM.from_messages(
         [tool_call("ask_human", 1, question="Which port?", options=["8080", "9090"]), finish("asked")]
     )

@@ -6,6 +6,7 @@ from sdlc_contract.states import Stage
 from sdlc_worker.stacks.base import GateName, GateSpec, SonarScan
 
 SONAR_INIT_SCRIPT = Path(__file__).parent / "resources" / "sonar-init.gradle"
+PROMPTS_DIR = Path(__file__).parent / "prompts"
 SONAR_REPORT_TASK = "build/sonar/report-task.txt"
 SONAR_SCAN_OUTPUTS = (".sonar", ".scannerwork")
 _SONAR_SETTING = r"(?i)sonar"
@@ -77,6 +78,9 @@ class JavaPack:
     @property
     def image_name(self) -> str:
         return "agentic-sdlc-worker-java"
+
+    def prompts_dir(self) -> Path | None:
+        return PROMPTS_DIR
 
     @property
     def ignorable(self) -> tuple[str, ...]:
