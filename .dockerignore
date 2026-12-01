@@ -15,3 +15,6 @@ web/.angular
 web/e2e/.work
 web/test-results
 web/playwright-report
+docs
+tests
+web/src

@@ -23,3 +23,11 @@ def run_in(image: str, *command: str) -> subprocess.CompletedProcess[str]:
         timeout=120,
         check=False,
     )
+
+
+@pytest.fixture(scope="session")
+def control_plane_image() -> str:
+    """Build the control plane image once per session (`agentic-sdlc-control-plane:test`); needs `web/dist`."""
+    image = f"agentic-sdlc-control-plane:{TEST_TAG}"
+    subprocess.run(["docker", "build", "--target", "control-plane", "-t", image, "."], cwd=ROOT, check=True)
+    return image

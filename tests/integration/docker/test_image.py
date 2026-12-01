@@ -58,3 +58,24 @@ def test_binaries_run_from_tmp_with_the_launcher_options(worker_image: str) -> N
         check=False,
     )
     assert probe.stdout.strip() == "ran", probe.stderr
+
+
+def test_worker_image_runs_the_cli(worker_image: str) -> None:
+    result = run_in(worker_image, "sdlc-worker")
+    assert result.returncode == 2 and "--token-file" in result.stderr
+
+
+def test_worker_image_has_prompts(worker_image: str) -> None:
+    script = (
+        "from sdlc_worker.cli import check_prompts; from sdlc_worker.settings import WorkerSettings; "
+        "check_prompts(WorkerSettings()); print('prompts ok')"
+    )
+    probe = run_in(worker_image, "python", "-c", script)
+    assert probe.stdout.strip() == "prompts ok", probe.stderr[-2000:]
+    assert run_in(worker_image, "test", "-f", "/opt/sdlc/prompts/common/plan/task.md").returncode == 0
+
+
+def test_control_plane_image_has_no_worker(control_plane_image: str) -> None:
+    assert run_in(control_plane_image, "python", "-c", "import sdlc_control_plane.api.main").returncode == 0
+    assert run_in(control_plane_image, "python", "-c", "import sdlc_worker").returncode != 0
+    assert run_in(control_plane_image, "sh", "-c", "command -v java").returncode != 0
