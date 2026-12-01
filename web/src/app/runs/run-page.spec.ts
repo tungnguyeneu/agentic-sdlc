@@ -1,0 +1,77 @@
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ConfirmationService, MessageService } from 'primeng/api';
+import { of } from 'rxjs';
+
+import { ApiService } from '../api/api.service';
+import { RunOut } from '../api/models';
+import { RUN_EVENTS, RunEvent } from '../api/run-events';
+import { RunPage } from './run-page';
+
+const HOSTILE = '<img src=x onerror=alert(1)>';
+
+function run(extra: Partial<RunOut> = {}): RunOut {
+  return {
+    id: 5,
+    job_id: 5,
+    work_item_id: 5,
+    repository_id: 1,
+    status: 'RUNNING',
+    current_stage: 'plan',
+    error: null,
+    created_at: '2026-12-01T10:00:00Z',
+    started_at: null,
+    ended_at: null,
+    stages: [],
+    pr_url: null,
+    pending_approval_id: null,
+    request_text: HOSTILE,
+    run_branch: 'agent/wi-5',
+    repository_name: 'sample',
+    ...extra,
+  };
+}
+
+async function render(r: RunOut, events: RunEvent[] = []): Promise<HTMLElement> {
+  TestBed.configureTestingModule({
+    imports: [RunPage],
+    providers: [
+      provideRouter([]),
+      MessageService,
+      ConfirmationService,
+      { provide: ApiService, useValue: { run: () => of(r), artifacts: () => of([]), cancelRun: () => of(r) } },
+      { provide: RUN_EVENTS, useValue: () => of(...events) },
+    ],
+  });
+  const fixture = TestBed.createComponent(RunPage);
+  fixture.componentRef.setInput('id', '5');
+  fixture.detectChanges();
+  await fixture.whenStable();
+  fixture.detectChanges();
+  return fixture.nativeElement as HTMLElement;
+}
+
+describe('RunPage', () => {
+  it('renders hostile text as text', async () => {
+    const line = { id: 1, ts: '2026-12-01T10:00:00Z', stage: 'plan' as const, level: 'info', text: HOSTILE };
+    const el = await render(run(), [{ kind: 'log', line }]);
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.textContent).toContain(HOSTILE);
+    expect(el.querySelector('.logs')?.textContent).toContain(HOSTILE);
+  });
+
+  it('shows approval and PR links', async () => {
+    const el = await render(run({ pending_approval_id: 7, pr_url: 'http://localhost:3000/sdlc/r/pulls/1' }));
+    expect(el.querySelector('a[href="/approvals/7"]')).not.toBeNull();
+    const pr = el.querySelector('a.pr-link') as HTMLAnchorElement;
+    expect(pr.href).toBe('http://localhost:3000/sdlc/r/pulls/1');
+    expect(pr.rel).toContain('noopener');
+    expect(pr.target).toBe('_blank');
+  });
+
+  it('offers cancel only in a cancellable state', async () => {
+    expect((await render(run({ status: 'AWAITING_APPROVAL' }))).querySelector('.cancel')).not.toBeNull();
+    TestBed.resetTestingModule();
+    expect((await render(run({ status: 'RUNNING' }))).querySelector('.cancel')).toBeNull();
+  });
+});
