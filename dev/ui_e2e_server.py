@@ -1,7 +1,8 @@
 """A throwaway control plane for the Playwright UI test (M7 design decision 12).
 
 SQLite, a `file://` remote with a fake Gradle wrapper (so the real gates pass without a JDK), no LLM, no Sonar, no
-Git API token; the dispatcher on, runs in local `sdlc-worker` subprocesses. It serves the built UI. Started by `web/playwright.config.ts`:
+Git API token; the dispatcher on, runs in local `sdlc-worker` subprocesses. It serves the built UI. Started by
+`web/playwright.config.ts`:
 `uv run python dev/ui_e2e_server.py [--port 8199] [--work-dir web/e2e/.work]`.
 """
 

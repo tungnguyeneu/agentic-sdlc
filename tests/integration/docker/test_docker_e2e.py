@@ -62,7 +62,8 @@ def control_plane(settings: Settings) -> Iterator[DockerLauncher]:
     deadline = time.monotonic() + 30
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.1)
-    launcher: DockerLauncher = app.state.launcher
+    launcher = app.state.launcher.launchers["docker"]  # the router's docker launcher
+    assert isinstance(launcher, DockerLauncher)
     launcher.keep_containers = True  # for `docker inspect` below
     try:
         yield launcher
