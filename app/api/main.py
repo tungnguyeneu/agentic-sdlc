@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.routes import approvals, events, repositories, runs
+from app.api.routes import approvals, events, internal, repositories, runs
 from app.api.web import mount_web
 from app.core.settings import Settings, get_settings
 from app.db.session import make_engine, make_session_factory
@@ -20,13 +20,17 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
     settings = settings or get_settings()
     factory = session_factory or make_session_factory(make_engine(settings.database_url))
 
+    artifact_dir = settings.work_dir / "artifacts"
+    stop = threading.Event()  # set at shutdown: workers waiting for a human (in-process or over HTTP) return
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if not settings.dispatcher_enabled:
-            yield
+            try:
+                yield
+            finally:
+                stop.set()
             return
-        artifact_dir = settings.work_dir / "artifacts"
-        stop = threading.Event()
         launcher = InProcessLauncher(
             factory,
             max_parallel=settings.max_parallel_runs,
@@ -51,6 +55,8 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
     app = FastAPI(title="agentic-sdlc control plane", lifespan=lifespan)
     app.state.settings = settings
     app.state.session_factory = factory
+    app.state.stop = stop
+    app.state.internal_client = client_factory(settings, factory, artifact_dir, stop=stop)()
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -61,6 +67,7 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
     app.include_router(runs.router)
     app.include_router(approvals.router)
     app.include_router(events.router)
+    app.include_router(internal.router)
     mount_web(app, settings.web_dir)  # last: API routes win
     return app
 

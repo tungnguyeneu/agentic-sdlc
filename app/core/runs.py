@@ -3,6 +3,9 @@
 Services flush and never commit; callers own the transaction (session_scope or the API session dependency).
 """
 
+import hashlib
+import hmac
+import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
@@ -32,6 +35,14 @@ class NotFound(Exception):
 
 class DuplicateRepository(Exception):
     pass
+
+
+class InvalidToken(Exception):
+    """A worker call without a valid run-scoped token for that run."""
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 # A run may be cancelled while no worker is changing it: queued, waiting for a human, or parked.
@@ -218,6 +229,27 @@ class RunService:
         work_item.pr_url = url
         self.transition(run_id, RunStatus.PR_OPEN, actor=actor)
         self._audit(actor, "pr.opened", f"run:{run_id}", {"run_id": run_id, "number": number, "url": url})
+
+    def issue_worker_token(self, run_id: int) -> str:
+        """A fresh run-scoped token for the run's worker; only its sha256 is stored."""
+        token = secrets.token_urlsafe(32)
+        self.get_run(run_id).worker_token_hash = _token_hash(token)
+        self.session.flush()
+        return token
+
+    def check_worker_token(self, run_id: int, token: str) -> Run:
+        """The run, if `token` is its worker's token and the run has not ended."""
+        run = self.session.get(Run, run_id)
+        if (
+            run is None
+            or not run.worker_token_hash
+            or not hmac.compare_digest(run.worker_token_hash, _token_hash(token))
+        ):
+            raise InvalidToken(f"run {run_id}")
+        status = RunStatus(run.status)
+        if status in TERMINAL:
+            raise InvalidTransition(status, status)
+        return run
 
     def heartbeat(self, run_id: int) -> None:
         self.get_run(run_id).heartbeat_at = self.clock()
