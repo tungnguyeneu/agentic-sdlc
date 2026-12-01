@@ -111,6 +111,9 @@ class GitWorkspace:
     def fast_forward(self, sha: str) -> None:
         self._git("merge", "--quiet", "--ff-only", "--no-edit", sha)
 
+    def merge_base(self, a: str, b: str) -> str:
+        return _decode(self._git("merge-base", "--end-of-options", a, b)).strip()
+
     def clone(self, url: str, base_branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         validate_repo_url(url)
         validate_branch_name(base_branch)

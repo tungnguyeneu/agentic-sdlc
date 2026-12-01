@@ -64,3 +64,7 @@ class Workspace(Protocol):
     def fast_forward(self, sha: str) -> None:
         """Move HEAD to `sha` when HEAD is its ancestor (`merge --ff-only`); raises otherwise."""
         ...
+
+    def merge_base(self, a: str, b: str) -> str:
+        """The best common ancestor of two commits (`git merge-base`)."""
+        ...

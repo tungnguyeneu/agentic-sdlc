@@ -1,0 +1,157 @@
+"""Mailbox messages at stage boundaries (M9 design decision 5)."""
+
+from pathlib import Path
+from typing import Any
+
+from app.core.mailbox import MailMessage, MessageType
+from app.core.states import RunStatus, Stage
+from app.worker.client import StageReport
+from app.worker.human import HumanLoop
+from app.worker.pipeline import StageContext, run_worker
+from app.worker.publish import Publisher
+from app.worker.workspaces import local_workspace_factory
+from tests.worker.fakes import RecordingClient
+from tests.worker.test_approvals_flow import Recorder
+from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
+
+T = MessageType
+ALLOWLISTS = {Stage.IMPLEMENT: (".sdlc/**", "src/main/**")}
+
+
+def mail(id: int, type: MessageType, body: str = "", sender: str = "me") -> MailMessage:
+    return MailMessage(id=id, type=type, body=body, sender=sender)
+
+
+class Implement:
+    def __init__(self) -> None:
+        self.contexts: list[StageContext] = []
+
+    def __call__(self, ctx: StageContext) -> StageReport:
+        self.contexts.append(ctx)
+        path = ctx.workspace.root / "src" / "main" / "impl.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"implement attempt {ctx.attempt}\n")
+        return StageReport(stage=ctx.stage, passed=True)
+
+
+def _run(
+    tmp: Path, mail_after: dict[Stage | None, list[MailMessage]], **job: Any
+) -> tuple[RunStatus, RecordingClient, Recorder, Implement]:
+    url = make_remote(tmp / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous", mail_after=mail_after, **job)
+    factory = local_workspace_factory(tmp / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    recorder, implement = Recorder(), Implement()
+    handlers = {**recorder.handlers(), Stage.IMPLEMENT: implement}
+    status = run_worker(
+        1,
+        client,
+        workspace_factory=factory,
+        handlers=handlers,
+        allowlists=ALLOWLISTS,
+        human=HumanLoop(poll_s=0),
+        publisher=Publisher(username=None, token_file=None),
+    )
+    return status, client, recorder, implement
+
+
+def _started(client: RecordingClient) -> list[Stage]:
+    return [args[1] for args in client.names("stage_started")]
+
+
+def test_info_between_stages_reaches_next_agent_stage(tmp_path: Path) -> None:
+    status, client, recorder, _ = _run(tmp_path, {Stage.PLAN: [mail(7, T.INFO, "use UTC")]})
+    assert status is RunStatus.DONE
+    (tests_ctx,) = recorder.ran(Stage.TESTS)
+    assert tests_ctx.feedback is not None
+    assert "## Notes from humans" in tests_ctx.feedback and "use UTC" in tests_ctx.feedback
+    assert client.settled == [(7, True, "shown to the tests agent")]
+    (_title, body) = client.opened[-1]
+    assert "## Notes from humans\n\n- use UTC" in body
+
+
+def test_info_before_the_run_reaches_the_first_stage(tmp_path: Path) -> None:
+    status, client, recorder, _ = _run(tmp_path, {None: [mail(1, T.INFO, "prefer records")]})
+    assert status is RunStatus.DONE
+    (plan_ctx,) = recorder.ran(Stage.PLAN)
+    assert plan_ctx.feedback is not None and "prefer records" in plan_ctx.feedback
+    assert client.settled == [(1, True, "shown to the plan agent")]
+
+
+def test_instruction_reenters_implement(tmp_path: Path) -> None:
+    status, client, _, implement = _run(tmp_path, {Stage.BUILD: [mail(3, T.INSTRUCTION, "rename the file")]})
+    assert status is RunStatus.DONE
+    assert len(implement.contexts) == 2
+    feedback = implement.contexts[1].feedback
+    assert feedback is not None and "## Instruction from a human" in feedback and "rename the file" in feedback
+    assert client.settled == [(3, True, "re-entered implement")]
+    started = _started(client)
+    assert started.count(Stage.BUILD) == 2 and started.count(Stage.IMPLEMENT) == 2
+    assert "- rename the file" in client.opened[-1][1]
+
+
+def test_instruction_before_implement_goes_to_next_stage(tmp_path: Path) -> None:
+    status, client, recorder, _ = _run(tmp_path, {Stage.PLAN: [mail(3, T.INSTRUCTION, "test the edge")]})
+    assert status is RunStatus.DONE
+    (tests_ctx,) = recorder.ran(Stage.TESTS)
+    assert tests_ctx.feedback is not None and "test the edge" in tests_ctx.feedback
+    assert client.settled == [(3, True, "re-entered tests")]
+    assert _started(client).count(Stage.PLAN) == 1
+
+
+def test_pause_resume_cancel(tmp_path: Path) -> None:
+    status, client, _, _ = _run(tmp_path / "a", {Stage.PLAN: [mail(1, T.PAUSE), mail(2, T.RESUME)]})
+    assert status is RunStatus.DONE
+    assert client.paused == [True, False]
+    assert client.settled == [(1, True, "paused"), (2, True, "resumed")]
+
+    status, client, _, _ = _run(tmp_path / "b", {Stage.PLAN: [mail(1, T.PAUSE), mail(2, T.CANCEL, sender="ann")]})
+    assert status is RunStatus.CANCELLED
+    assert client.paused == [True]
+    assert client.settled == [(1, True, "paused"), (2, True, "cancelled the run")]
+    assert client.names("finish_run")[-1][1:] == (RunStatus.CANCELLED, "cancelled by ann")
+    assert Stage.TESTS not in _started(client)
+
+
+def test_paused_worker_waits_for_resume(tmp_path: Path) -> None:
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous", mail_after={Stage.PLAN: [mail(1, T.PAUSE)]})
+    waits: list[tuple[frozenset[MessageType], float]] = []
+    inner = client.messages
+
+    def messages(run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        if client.paused == [True]:
+            waits.append((types, wait_s))
+            if len(waits) == 3:
+                client.mailbox.append(mail(2, T.RESUME))
+        return inner(run_id, types=types, wait_s=wait_s)
+
+    client.messages = messages  # type: ignore[method-assign]
+    factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    status = run_worker(1, client, workspace_factory=factory, human=HumanLoop(poll_s=0))
+    assert status is RunStatus.DONE
+    assert client.paused == [True, False]
+    assert waits[0] == (frozenset({T.RESUME, T.CANCEL}), 0)
+    assert len(client.names("heartbeat")) >= 3
+
+
+def test_second_pause_and_resume_without_pause_rejected(tmp_path: Path) -> None:
+    status, client, _, _ = _run(tmp_path, {Stage.PLAN: [mail(1, T.PAUSE), mail(2, T.PAUSE), mail(3, T.RESUME)]})
+    assert status is RunStatus.DONE
+    assert client.settled == [(1, True, "paused"), (2, False, "the run is already paused"), (3, True, "resumed")]
+
+
+def test_resume_without_pause_rejected(tmp_path: Path) -> None:
+    status, client, _, _ = _run(tmp_path, {Stage.TESTS: [mail(4, T.RESUME)]})
+    assert status is RunStatus.DONE
+    assert client.settled == [(4, False, "the run is not paused")]
+    assert client.paused == []
+
+
+def test_unread_notes_rejected_at_end(tmp_path: Path) -> None:
+    status, client, _, _ = _run(tmp_path, {Stage.SONAR: [mail(9, T.INFO, "too late")]})
+    assert status is RunStatus.DONE
+    assert client.settled == [(9, False, "no agent stage ran after it")]
+    assert "too late" not in client.opened[-1][1]
+    finish = [i for i, (name, _) in enumerate(client.calls) if name == "finish_run"][-1]
+    settle = [i for i, (name, _) in enumerate(client.calls) if name == "settle_message"][-1]
+    assert settle < finish  # settled while the run is still live

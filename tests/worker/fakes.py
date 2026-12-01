@@ -186,5 +186,8 @@ class FakeWorkspace:
     def fast_forward(self, sha: str) -> None:
         pass
 
+    def merge_base(self, a: str, b: str) -> str:
+        return a
+
     def read_at(self, rev: str, path: str, *, max_bytes: int) -> bytes | None:
         return None

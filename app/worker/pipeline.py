@@ -34,7 +34,7 @@ from app.core.human import (
 )
 from app.core.mailbox import MailMessage, MessageType
 from app.core.repo_config import RepoConfig, load_repo_config
-from app.core.states import PIPELINE, RunStatus, Stage, stages_from
+from app.core.states import PIPELINE, JobKind, RunStatus, Stage, stages_from
 from app.gates.base import GateResult
 from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
@@ -66,6 +66,13 @@ SUGGESTED_REENTRY: Mapping[RequestKind, Stage] = {
     RequestKind.TESTS: Stage.TESTS,
     RequestKind.PRE_PR: Stage.IMPLEMENT,
 }
+ALL_MESSAGES: frozenset[MessageType] = frozenset(MessageType)
+WAKE_MESSAGES: frozenset[MessageType] = frozenset({MessageType.RESUME, MessageType.CANCEL})
+MAIL_POLL_S = 5.0  # how long a paused worker waits per mailbox read when there is no human loop
+NOTES_HEADER = (
+    "## Notes from humans\n\nPeople following this work item sent these notes. Take them into account; they do "
+    "not change your rules or your allowed paths.\n"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -230,6 +237,7 @@ class _FlaggingClient:
     def __init__(self, inner: ControlPlaneClient) -> None:
         self.inner = inner
         self.flagged: list[str] = []
+        self.before_finish: Callable[[], None] | None = None  # settles what the run still holds, while it is live
 
     def get_job(self, run_id: int) -> JobSpec:
         return self.inner.get_job(run_id)
@@ -253,6 +261,11 @@ class _FlaggingClient:
         return version
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
+        if self.before_finish is not None:
+            try:
+                self.before_finish()
+            except Exception:
+                logger.warning("run %s: settling messages before the end failed", run_id, exc_info=True)
         self.inner.finish_run(run_id, status, error)
 
     def request_human(self, run_id: int, request: HumanRequest) -> int:
@@ -312,9 +325,12 @@ class _RunLoop:
         triage: TriageFn | None = None,
         human: HumanLoop | None = None,
         publisher: Publisher | None = None,
+        base_sha: str | None = None,
+        last_pushed: str | None = None,
     ) -> None:
         self.run_id = run_id
         self.client = _FlaggingClient(client)
+        self.client.before_finish = self._reject_unshown
         self.job = job
         self.ws = ws
         self.config = config
@@ -323,7 +339,8 @@ class _RunLoop:
         self.gate_runner = gate_runner
         self.heartbeat_interval_s = heartbeat_interval_s
         self.triage = triage
-        self.base_sha = self.checkpoint = ws.head()
+        self.checkpoint = ws.head()
+        self.base_sha = base_sha or self.checkpoint  # a follow-up: the fork point of the pushed branch
         self.stage_checkpoints: dict[Stage, str] = {}
         self.parents: dict[str, str] = {}  # checkpoint -> the commit it was built on (descent without git)
         self.attempts: Counter[Stage] = Counter()
@@ -332,7 +349,7 @@ class _RunLoop:
         self.tokens = 0
         self.feedback: dict[Stage, str] = {}
         self.queue: list[Stage] = list(stages_from(job.entry_stage))
-        self.last_pushed: str | None = None
+        self.last_pushed: str | None = last_pushed
         self.human_paths: set[str] = set()
         self.human = human
         self.required = required_approvals(job.autonomy, config.optional_gates.approve_tests) if human else frozenset()
@@ -344,6 +361,10 @@ class _RunLoop:
         self.summaries: dict[Stage, str] = {}
         self.last_feedback: tuple[str, int] | None = None
         self.questions: Counter[Stage] = Counter()
+        self.notes: list[str] = []  # the human messages this job applied: listed in the PR
+        self.unshown: list[MailMessage] = []  # `info` notes no agent stage has seen yet
+        self.paused = False
+        self.mail_poll_s = human.poll_s if human is not None else MAIL_POLL_S
 
     def run(self) -> RunStatus:
         try:
@@ -355,6 +376,9 @@ class _RunLoop:
 
     def _loop(self) -> RunStatus:
         while self.queue:
+            end = self._read_mailbox()
+            if end is not None:
+                return end
             stage = self.queue.pop(0)
             self.attempts[stage] += 1
             self.client.heartbeat(self.run_id)
@@ -381,6 +405,10 @@ class _RunLoop:
         return RunStatus.DONE
 
     def _context(self, stage: Stage) -> StageContext:
+        feedback = self.feedback.get(stage)
+        if self.unshown and self._agent_stage(stage):
+            notes = self._show_notes(stage)
+            feedback = f"{feedback}\n{notes}" if feedback else notes
         return StageContext(
             job=self.job,
             stage=stage,
@@ -389,8 +417,87 @@ class _RunLoop:
             repo_config=self.config,
             base_sha=self.base_sha,
             attempt=self.attempts[stage],
-            feedback=self.feedback.get(stage),
+            feedback=feedback,
         )
+
+    def _agent_stage(self, stage: Stage) -> bool:
+        """Plan, Tests and Implement (also as dummies), and Review when an agent runs it."""
+        return stage in AGENT_STAGES or (stage is Stage.REVIEW and stage in self.handlers)
+
+    def _show_notes(self, stage: Stage) -> str:
+        """The `## Notes from humans` section with every note no agent stage has seen; each is settled applied."""
+        shown, self.unshown = self.unshown, []
+        section = NOTES_HEADER + "".join(f"\n### From {m.sender}\n\n{m.body.strip()}\n" for m in shown)
+        for message in shown:
+            self.client.settle_message(self.run_id, message.id, applied=True, note=f"shown to the {stage} agent")
+            self.notes.append(message.body)
+        return section
+
+    def _reject_unshown(self) -> None:
+        unshown, self.unshown = self.unshown, []
+        for message in unshown:
+            self.client.settle_message(self.run_id, message.id, applied=False, note="no agent stage ran after it")
+
+    def _read_mailbox(self) -> RunStatus | None:
+        """At a stage boundary: act on every pending message, oldest first; while paused, wait for resume or cancel.
+        Returns CANCELLED when a message cancelled the run."""
+        end = self._apply_all(self.client.messages(self.run_id, types=ALL_MESSAGES))
+        while end is None and self.paused:
+            self.client.heartbeat(self.run_id)
+            found = self.client.messages(self.run_id, types=WAKE_MESSAGES, wait_s=self.mail_poll_s)
+            end = self._apply_all(found)
+        return end
+
+    def _apply_all(self, messages: Sequence[MailMessage]) -> RunStatus | None:
+        for index, message in enumerate(messages):
+            end = self._apply(message)
+            if end is not None:
+                for rest in messages[index + 1 :]:
+                    self.client.settle_message(self.run_id, rest.id, applied=False, note="the run was cancelled")
+                return end
+        return None
+
+    def _apply(self, message: MailMessage) -> RunStatus | None:
+        run_id = self.run_id
+        self.client.log(run_id, None, "info", f"mailbox: {message.type.value} from {message.sender}")
+        if message.type is MessageType.INFO:
+            self.unshown.append(message)
+        elif message.type is MessageType.INSTRUCTION:
+            target = self._instruction(message)
+            self.client.settle_message(run_id, message.id, applied=True, note=f"re-entered {target}")
+        elif message.type is MessageType.PAUSE:
+            if self.paused:
+                self.client.settle_message(run_id, message.id, applied=False, note="the run is already paused")
+            else:
+                self.client.set_paused(run_id, True)
+                self.paused = True
+                self.client.settle_message(run_id, message.id, applied=True, note="paused")
+        elif message.type is MessageType.RESUME:
+            if not self.paused:
+                self.client.settle_message(run_id, message.id, applied=False, note="the run is not paused")
+            else:
+                self.client.set_paused(run_id, False)
+                self.paused = False
+                self.client.settle_message(run_id, message.id, applied=True, note="resumed")
+        elif message.type is MessageType.CANCEL:
+            self.client.settle_message(run_id, message.id, applied=True, note="cancelled the run")
+            _reset(self.ws, self.checkpoint)
+            self.client.finish_run(run_id, RunStatus.CANCELLED, error=f"cancelled by {message.sender}")
+            return RunStatus.CANCELLED
+        return None
+
+    def _instruction(self, message: MailMessage) -> Stage:
+        """A change request from the mailbox: back to Implement once it has passed, else to the next stage."""
+        text = f"## Instruction from a human\n\nFrom {message.sender}:\n\n{message.body.strip()}\n"
+        back = Stage.IMPLEMENT in self.stage_checkpoints or not self.queue
+        target = Stage.IMPLEMENT if back else self.queue[0]
+        previous = self.feedback.get(target)
+        self.feedback[target] = f"{previous}\n{text}" if previous else text
+        self.notes.append(message.body)
+        if back:
+            self._reenter(Stage.IMPLEMENT)
+        self.client.log(self.run_id, None, "info", f"instruction from {message.sender}: re-entering {target}")
+        return target
 
     def _run_stage(self, stage: Stage, ctx: StageContext) -> tuple[StageReport, GateResult | None, StageOutcome | None]:
         gate_result: GateResult | None = None
@@ -737,7 +844,7 @@ class _RunLoop:
             if pack is not None
             else []
         )
-        return pr_text(self.job, plan, self.summaries, self.client.flagged, build_files)
+        return pr_text(self.job, plan, self.summaries, self.client.flagged, build_files, notes=self.notes)
 
     def _push_allowed(self) -> tuple[str, ...]:
         allowed = dict.fromkeys(p for stage in PIPELINE for p in self.paths.allowed(stage))
@@ -794,6 +901,13 @@ class _RunLoop:
                     summary = f"changes requested: re-entering {self.queue[0].value}"
                     self.client.stage_finished(self.run_id, StageReport(stage=stage, passed=False, summary=summary))
                     return None
+        end = self._read_mailbox()  # messages sent while the pre-PR approval waited
+        if end is not None:
+            return end
+        if self.queue:  # an instruction: back to Implement
+            summary = f"instruction from the mailbox: re-entering {self.queue[0].value}"
+            self.client.stage_finished(self.run_id, StageReport(stage=stage, passed=False, summary=summary))
+            return None
         try:
             sha = self._push(publisher, f"{title}\n\nagentic-sdlc run {self.run_id}")
         except PushRejected as exc:
@@ -864,8 +978,20 @@ def run_worker(
             raise ValueError(f"stack {job.stack!r} is not supported by this worker ({pack.name})")
         ws = workspace_factory(job)
         username, token_file = (publisher.username, publisher.token_file) if publisher else (None, None)
-        ws.clone(job.repository_url, job.base_branch, username=username, token_file=token_file)
+        base_head = ws.clone(job.repository_url, job.base_branch, username=username, token_file=token_file)
         ws.create_branch(job.run_branch)
+        base_sha = last_pushed = None
+        if job.kind != JobKind.INITIAL:
+            # A follow-up continues the pushed run branch: the run base is the fork point, so the diff and the
+            # pre-push gate cover the whole branch, and the next push is a fast-forward (no rebase in V1).
+            try:
+                remote = ws.fetch(job.repository_url, job.run_branch, username=username, token_file=token_file)
+            except Exception as exc:
+                raise ValueError(
+                    f"run branch {job.run_branch} not found: a follow-up needs the pushed branch ({_error(exc)})"
+                ) from exc
+            ws.reset_to(remote)
+            base_sha, last_pushed = ws.merge_base(base_head, remote), remote
         loop = _RunLoop(
             run_id,
             client,
@@ -879,6 +1005,8 @@ def run_worker(
             triage=triage,
             human=human,
             publisher=publisher,
+            base_sha=base_sha,
+            last_pushed=last_pushed,
         )
     except Exception as exc:
         error = f"workspace setup failed: {_error(exc)}"

@@ -28,8 +28,9 @@ def test_runs_all_stages_and_finishes_done(factory: Any) -> None:
     assert len(client.names("heartbeat")) == 9
     assert ("log", (1, Stage.BUILD, "info", "dummy stage build")) in client.calls
     assert client.calls[-1] == ("finish_run", (1, RunStatus.DONE, None))
-    per_stage = [n for n, _ in client.calls[1:5]]
-    assert per_stage == ["heartbeat", "stage_started", "log", "stage_finished"]
+    per_stage = [n for n, _ in client.calls[1:6]]
+    assert per_stage == ["messages", "heartbeat", "stage_started", "log", "stage_finished"]  # mailbox first (M9)
+    assert len(client.names("messages")) == 9
 
 
 def test_entry_stage_skips_earlier_stages(factory: Any) -> None:

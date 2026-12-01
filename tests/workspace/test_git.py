@@ -233,3 +233,13 @@ def test_read_at_never_loads_a_big_blob(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(git_module, "git", spy)
     assert ws.read_at("HEAD", "big.bin", max_bytes=100) == b"x" * 101
     assert max(seen, default=0) < 1000
+
+
+def test_merge_base(tmp_path: Path) -> None:
+    ws, base = _cloned(tmp_path)
+    ws.create_branch("agent/wi-1")
+    (ws.root / "a.txt").write_text("a\n")
+    ws.stage_all()
+    tip = ws.commit_checkpoint("a")
+    assert ws.merge_base(base, tip) == base
+    assert ws.merge_base(tip, tip) == tip
