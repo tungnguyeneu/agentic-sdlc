@@ -253,7 +253,28 @@ def set_paused(run_id: RunDep, body: PauseIn, client: ClientDep) -> dict[str, st
     return {"status": "ok"}
 
 
+def _replayed_next(run_id: int, request: Request, authorization: str | None) -> int | None:
+    """A repeated `/next` (the reply to the first was lost): the run this token was moved to, if not started yet."""
+    if request.app.state.settings.worker_idle_s <= 0:
+        return None
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    with session_scope(request.app.state.session_factory) as s:
+        return RunService(s).replayed_claim(run_id, token)
+
+
 @router.post("/next")
-def next_run(run_id: DoneRunDep, body: NextIn, client: ClientDep) -> dict[str, int | None]:
+def next_run(
+    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    body: NextIn,
+    request: Request,
+    client: ClientDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, int | None]:
+    replayed = _replayed_next(run_id, request, authorization)
+    if replayed is not None:
+        return {"run_id": replayed}
+    done_worker_run(run_id, request, authorization)
     with _errors():
         return {"run_id": client.next_run(run_id, wait_s=body.wait)}

@@ -347,7 +347,8 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   - **Idle reuse:** `SDLC_WORKER_IDLE_S` (default 0, off): after a `DONE` run an in-process worker waits for the
     next `QUEUED` run of the same work item and claims it with `claim_run`; the run token moves to it. Worker
     containers run one run (a container mounts only its first run's directory). `POST /internal/runs/{id}/next`
-    accepts a `DONE` run's token only with idle reuse on and within `SDLC_WORKER_IDLE_S` of the run's end.
+    accepts a `DONE` run's token only with idle reuse on and within `SDLC_WORKER_IDLE_S` of the run's end. When
+    its reply is lost the worker asks again and gets the run its token moved to, until that run starts a stage.
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)

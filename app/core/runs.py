@@ -305,6 +305,25 @@ class RunService:
                 raise InvalidTransition(status, status)
         return run
 
+    def replayed_claim(self, run_id: int, token: str) -> int | None:
+        """For a repeated `/next` whose reply was lost: the run of the DONE run `run_id`'s work item that now holds
+        `token`, while that run has not started a stage. Else None."""
+        done = self.session.get(Run, run_id)
+        if done is None or done.status != RunStatus.DONE or done.worker_token_hash:
+            return None
+        claimed = self.session.scalar(
+            select(Run)
+            .join(Job, Run.job_id == Job.id)
+            .where(
+                Job.work_item_id == done.job.work_item_id,
+                Run.worker_token_hash == _token_hash(token),
+                Run.status == RunStatus.RUNNING,
+            )
+        )
+        if claimed is None or claimed.stage_results:
+            return None
+        return claimed.id
+
     def heartbeat(self, run_id: int) -> None:
         self.get_run(run_id).heartbeat_at = self.clock()
         self.session.flush()

@@ -132,6 +132,9 @@ def test_internal_next_with_idle_reuse(sqlite_url: str, session_factory: session
         assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
         assert client.get(f"/api/runs/{follow}").json()["status"] == "RUNNING"
         assert client.get(f"/internal/runs/{follow}/job", headers=h).status_code == 200  # same token, new run
+        # The reply was lost and the worker asks again: the run its token now holds, until that run starts.
+        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
+        assert client.post(f"/internal/runs/{follow}/stages/plan/start", headers=h).status_code == 200
         assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 401  # the token moved
         # Past the idle window the ended run's token is dead.
         assert client.post(f"/internal/runs/{follow}/finish", json={"status": "DONE"}, headers=h).status_code == 200

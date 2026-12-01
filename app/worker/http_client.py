@@ -176,11 +176,21 @@ class HttpControlPlaneClient:
     def next_run(self, run_id: int, *, wait_s: float) -> int | None:
         self._flush()
         wait = min(max(wait_s, 0.0), MAX_WAIT_S)
-        try:
-            found = self._long_poll("POST", "/next", wait, json={"wait": wait}).json()["run_id"]
-        except RunEnded:
-            return None  # the control plane is going away: the idle worker ends
-        return None if found is None else int(found)
+        for attempt in range(len(BACKOFF_S) + 1):
+            try:
+                found = self._long_poll("POST", "/next", wait, json={"wait": wait}).json()["run_id"]
+            except RunEnded:
+                return None  # the control plane is going away: the idle worker ends
+            except (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError):
+                if attempt == len(BACKOFF_S):
+                    raise
+                # The reply was lost; the control plane may have claimed a run for this token. Asking again returns
+                # that run (until it starts a stage), so it is not left RUNNING without a worker.
+                wait = 0.0
+                self._sleep(BACKOFF_S[attempt])
+                continue
+            return None if found is None else int(found)
+        raise AssertionError("unreachable")
 
     def for_run(self, run_id: int) -> "HttpControlPlaneClient":
         """A client for the run `next_run` claimed: the same token (the control plane moved it) and connection."""
