@@ -1,12 +1,13 @@
 """GitWorkspace: one repository per run, driven by worker code through app.workspace.gitcmd."""
 
 import re
+import subprocess
 from pathlib import Path
 
 from app.core.validation import validate_branch_name, validate_repo_url
 from app.workspace.askpass import write_askpass
 from app.workspace.base import ChangedPath
-from app.workspace.gitcmd import git
+from app.workspace.gitcmd import SAFE_CONFIG, git, git_env
 
 
 def _decode(raw: bytes) -> str:
@@ -80,10 +81,21 @@ class GitWorkspace:
         )
 
     def read_at(self, rev: str, path: str, *, max_bytes: int) -> bytes | None:
-        result = git(["cat-file", "blob", f"{rev}:{path}"], cwd=self._root, home=self._state, check=False)
-        if result.returncode != 0:
+        spec = f"{rev}:{path}"
+        if git(["cat-file", "-e", spec], cwd=self._root, home=self._state, check=False).returncode != 0:
             return None
-        return result.stdout[: max_bytes + 1]
+        # Streamed: a huge blob is never held in memory, only its first max_bytes + 1 bytes.
+        with subprocess.Popen(
+            ["git", *SAFE_CONFIG, "cat-file", "blob", spec],
+            cwd=self._root,
+            env=git_env(self._state),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            assert proc.stdout is not None
+            data = proc.stdout.read(max_bytes + 1)
+            proc.kill()
+        return data
 
     def fetch(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         validate_repo_url(url)

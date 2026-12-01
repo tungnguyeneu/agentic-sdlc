@@ -39,7 +39,7 @@ from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
 from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.stacks.base import StackPack
-from app.worker.changes import collect_changes
+from app.worker.changes import changes_json, collect_changes
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
 from app.worker.human import HumanLoop, RunEnded, answer_section, render_human_feedback, wait_for_human
 from app.worker.publish import Publisher, PushRejected, pr_text, publish
@@ -455,7 +455,7 @@ class _RunLoop:
         """`changes.json` for the diff review: both texts of every file changed since `base`."""
         pack = self.paths.pack
         changes = collect_changes(self.ws, base, flagged=pack.dependency_files if pack is not None else ())
-        return self.client.put_artifact(self.run_id, "changes.json", json.dumps(changes).encode())
+        return self.client.put_artifact(self.run_id, "changes.json", changes_json(changes))
 
     def _still_valid(self, kind: RequestKind, content: bytes) -> bool:
         if self.approved.get(kind) != _sha256(content):

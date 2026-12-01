@@ -212,3 +212,24 @@ def test_read_at(tmp_path: Path) -> None:
     ws.commit_checkpoint("c")
     assert ws.read_at("HEAD", "README.md", max_bytes=100) == b"changed\n"
     assert ws.read_at(base, "README.md", max_bytes=100) == b"# sample\n"
+
+
+def test_read_at_never_loads_a_big_blob(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A huge file is read only up to the cap: the worker must not hold a whole generated blob in memory."""
+    import app.workspace.git as git_module
+
+    ws, base = _cloned(tmp_path)
+    (ws.root / "big.bin").write_bytes(b"x" * 3_000_000)
+    ws.stage_all()
+    ws.commit_checkpoint("big")
+    seen: list[int] = []
+    real = git_module.git
+
+    def spy(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        result = real(args, **kwargs)  # type: ignore[arg-type]
+        seen.append(len(result.stdout))
+        return result
+
+    monkeypatch.setattr(git_module, "git", spy)
+    assert ws.read_at("HEAD", "big.bin", max_bytes=100) == b"x" * 101
+    assert max(seen, default=0) < 1000

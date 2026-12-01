@@ -4,6 +4,7 @@ The UI shows it in a side-by-side diff, so inline comments carry real file line 
 and files over the caps carry no text.
 """
 
+import json
 from collections.abc import Collection
 from typing import Any
 
@@ -66,3 +67,8 @@ def collect_changes(
             }
         )
     return {"base": base, "head": head, "files": files}
+
+
+def changes_json(changes: dict[str, Any]) -> bytes:
+    """UTF-8 as is: escaping non-ASCII would make the artifact up to 6x the text and past the download cap."""
+    return json.dumps(changes, ensure_ascii=False).encode()

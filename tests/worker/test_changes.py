@@ -78,3 +78,12 @@ def test_changes_flagged_build_files(tmp_path: Path) -> None:
     files = _by_path(collect_changes(ws, base, flagged=("build.gradle",)))
     assert files["build.gradle"]["flagged"] is True
     assert files["README.md"]["flagged"] is False
+
+
+def test_changes_json_keeps_utf8() -> None:
+    """Escaping non-ASCII (\\uXXXX) would make the artifact up to 6x bigger than the text it holds."""
+    from app.worker.changes import changes_json
+
+    doc = {"files": [{"path": "a.txt", "modified": "é" * 10}]}
+    raw = changes_json(doc)
+    assert "é".encode() in raw and b"\\u00e9" not in raw
