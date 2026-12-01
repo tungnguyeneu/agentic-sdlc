@@ -257,3 +257,13 @@ def test_missing_docker_cli_cleans_up(session_factory: sessionmaker[Session], tm
     else:
         raise AssertionError("expected RuntimeError")
     assert not (tmp_path / "work" / "secrets" / str(rid)).exists()
+
+
+def test_containers_stopped_at_shutdown_are_not_failed(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """A control plane restart stops the containers (exit 137); their runs are INTERRUPTED at the next startup,
+    never FAILED by the launcher."""
+    docker = FakeDocker(wait_code="137")
+    docker.release.clear()
+    launcher, rid = _launch(session_factory, tmp_path, docker)
+    launcher.shutdown(wait=True)
+    assert load(session_factory, rid).status == RunStatus.RUNNING

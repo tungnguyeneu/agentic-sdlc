@@ -159,6 +159,7 @@ class DockerLauncher:
         self.keep_containers = keep_containers  # tests: keep the container for `docker inspect`
         self._lock = threading.Lock()
         self._running: dict[int, threading.Thread] = {}
+        self._stopping = False  # set by shutdown(): stopped containers are not failures
 
     def has_capacity(self) -> bool:
         with self._lock:
@@ -225,7 +226,9 @@ class DockerLauncher:
             result = self._docker("wait", name, timeout=None)
             output = result.stdout.strip()
             code = int(output) if result.returncode == 0 and output.lstrip("-").isdigit() else -1
-            if code != 0:
+            if code != 0 and self._stopping:
+                logger.info("worker container %s stopped at shutdown; the run is interrupted at startup", name)
+            elif code != 0:
                 logger.error("worker container %s exited with code %s", name, code)
                 fail_if_not_terminal(self._factory, run_id, f"worker container exited with code {code}")
             if not self.keep_containers:
@@ -241,6 +244,7 @@ class DockerLauncher:
     def shutdown(self, wait: bool) -> None:
         """Stop every worker container; their runs are INTERRUPTED at the next startup."""
         with self._lock:
+            self._stopping = True
             running = list(self._running)
         for run_id in running:
             self._docker("stop", "-t", "10", container_name(run_id))

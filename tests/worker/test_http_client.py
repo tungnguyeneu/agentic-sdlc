@@ -175,3 +175,47 @@ def test_human_reply_long_poll(sqlite_url: str, session_factory: sessionmaker[Se
 
 
 _ = TERMINAL
+
+
+def test_unreachable_control_plane_while_waiting_interrupts(tmp_path: Path) -> None:
+    """During a restart the listener is gone: the worker ends INTERRUPTED (resumable), not with a crash."""
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    http = httpx.Client(base_url="http://cp", transport=httpx.MockTransport(down))
+    client = HttpControlPlaneClient("http://cp", 1, _token_file(tmp_path), http=http, sleep=lambda _: None)
+    for call in (lambda: client.heartbeat(1), lambda: client.human_reply(1, 1, wait_s=1)):
+        with pytest.raises(RunEnded) as ended:
+            call()
+        assert ended.value.status is RunStatus.INTERRUPTED
+
+
+def test_log_buffer_is_thread_safe(tmp_path: Path) -> None:
+    received: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/logs"):
+            import json as _json
+
+            received.extend(line["text"] for line in _json.loads(request.content))
+        time.sleep(0.0005)
+        return httpx.Response(200, json={})
+
+    http = httpx.Client(base_url="http://cp", transport=httpx.MockTransport(handler))
+    client = HttpControlPlaneClient("http://cp", 1, _token_file(tmp_path), http=http)
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.is_set():
+            client.heartbeat(1)
+
+    thread = threading.Thread(target=beat)
+    thread.start()
+    for i in range(3000):
+        client.log(1, None, "info", f"line {i}")
+    stop.set()
+    thread.join()
+    client.close()
+    assert sorted(received, key=lambda t: int(t.split()[1])) == [f"line {i}" for i in range(3000)]
+    assert received == [f"line {i}" for i in range(3000)]  # in order, too

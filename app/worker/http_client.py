@@ -5,6 +5,7 @@ redacted before they leave the worker (architecture §12.2). Only connection err
 server) are retried: a state change is never sent twice.
 """
 
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -64,6 +65,9 @@ class HttpControlPlaneClient:
         self._sleep = sleep
         self._buffer: list[dict[str, Any]] = []
         self._first_buffered: float | None = None
+        # The pipeline heartbeats from a second thread while the main thread logs: one lock for the buffer and
+        # its flush, so no line is lost or sent out of order.
+        self._log_lock = threading.RLock()
 
     def _request(self, method: str, path: str, *, timeout: float | None = None, **kwargs: Any) -> httpx.Response:
         for attempt in range(len(BACKOFF_S) + 1):
@@ -86,10 +90,11 @@ class HttpControlPlaneClient:
         raise AssertionError("unreachable")
 
     def _flush(self) -> None:
-        if not self._buffer:
-            return
-        lines, self._buffer, self._first_buffered = self._buffer, [], None
-        self._request("POST", "/logs", json=lines)
+        with self._log_lock:
+            if not self._buffer:
+                return
+            lines, self._buffer, self._first_buffered = self._buffer, [], None
+            self._request("POST", "/logs", json=lines)
 
     def get_job(self, run_id: int) -> JobSpec:
         self._flush()
@@ -104,18 +109,22 @@ class HttpControlPlaneClient:
         self._request("POST", f"/stages/{report.stage.value}/finish", json=report_to_json(report))
 
     def log(self, run_id: int, stage: Stage | None, level: str, text: str) -> None:
-        self._buffer.append(
-            {"stage": stage.value if stage else None, "level": level, "text": redact(text, self._secrets)}
-        )
-        now = time.monotonic()
-        if self._first_buffered is None:
-            self._first_buffered = now
-        if len(self._buffer) >= BATCH_LINES or now - self._first_buffered >= FLUSH_S:
-            self._flush()
+        line = {"stage": stage.value if stage else None, "level": level, "text": redact(text, self._secrets)}
+        with self._log_lock:
+            self._buffer.append(line)
+            now = time.monotonic()
+            if self._first_buffered is None:
+                self._first_buffered = now
+            if len(self._buffer) >= BATCH_LINES or now - self._first_buffered >= FLUSH_S:
+                self._flush()
 
     def heartbeat(self, run_id: int) -> None:
-        self._flush()
-        self._request("POST", "/heartbeat")
+        try:
+            self._flush()
+            self._request("POST", "/heartbeat")
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            # Gone after the retries: a restart (or a dead control plane). The run is resumable, not failed.
+            raise RunEnded(RunStatus.INTERRUPTED, "control plane unreachable") from exc
 
     def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
         self._flush()
@@ -140,6 +149,8 @@ class HttpControlPlaneClient:
             if exc.status == 503:
                 raise RunEnded(RunStatus.INTERRUPTED, "control plane stopping") from exc
             raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise RunEnded(RunStatus.INTERRUPTED, "control plane unreachable") from exc
         return reply_from_json(response.json())
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
