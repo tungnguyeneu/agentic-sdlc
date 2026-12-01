@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.core.human import HumanDecision, HumanReply, HumanRequest, RequestStatus
 from app.core.states import RunStatus, Stage
 from app.worker.client import JobSpec, StageReport
 from app.workspace.base import ChangedPath
@@ -17,8 +18,15 @@ class RecordingClient:
         *,
         repository_url: str = "file:///r.git",
         base_branch: str = "main",
+        autonomy: str = "supervised",
+        decisions: list[HumanDecision | RequestStatus] | None = None,
+        pr_url: str | None = "http://localhost:3000/sdlc/r/pulls/1",
     ) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.decisions = list(decisions or [])  # scripted replies, consumed in order
+        self.requests: list[HumanRequest] = []
+        self.opened: list[tuple[str, str]] = []
+        self.pr_url = pr_url
         self.job = JobSpec(
             run_id=1,
             job_id=1,
@@ -29,6 +37,7 @@ class RecordingClient:
             request_text="add x",
             entry_stage=entry_stage,
             config=config or {},
+            autonomy=autonomy,
         )
 
     def get_job(self, run_id: int) -> JobSpec:
@@ -53,6 +62,25 @@ class RecordingClient:
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         self.calls.append(("finish_run", (run_id, status, error)))
+
+    def request_human(self, run_id: int, request: HumanRequest) -> int:
+        self.calls.append(("request_human", (run_id, request)))
+        self.requests.append(request)
+        return len(self.requests)
+
+    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
+        self.calls.append(("human_reply", (run_id, request_id, wait_s)))
+        if not self.decisions:
+            raise AssertionError(f"no scripted reply for request {request_id}: {self.requests[-1]}")
+        scripted = self.decisions.pop(0)
+        if isinstance(scripted, RequestStatus):
+            return HumanReply(scripted)
+        return HumanReply(RequestStatus.DECIDED, scripted)
+
+    def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
+        self.calls.append(("open_pr", (run_id, title, body)))
+        self.opened.append((title, body))
+        return self.pr_url
 
     def names(self, method: str) -> list[tuple[Any, ...]]:
         return [args for name, args in self.calls if name == method]

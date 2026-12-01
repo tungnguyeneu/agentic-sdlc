@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from app.core.human import HumanReply, HumanRequest
 from app.core.states import RunStatus, Stage
 
 
@@ -54,4 +55,17 @@ class ControlPlaneClient(Protocol):
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         """`status` is DONE, FAILED or ESCALATED."""
+        ...
+
+    def request_human(self, run_id: int, request: HumanRequest) -> int:
+        """Ask a human (the run moves to the request's wait state); returns the request id."""
+        ...
+
+    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
+        """The request's state, waiting up to `wait_s` seconds for it to leave `pending`."""
+        ...
+
+    def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
+        """Create or update the PR for the run branch (control plane token); the run moves to PR_OPEN.
+        Returns the PR URL, or None when no Git host API is configured."""
         ...

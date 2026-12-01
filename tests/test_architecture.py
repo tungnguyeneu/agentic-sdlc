@@ -3,7 +3,16 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
 WORKER_SIDE = (APP / "worker", APP / "workspace", APP / "gates", APP / "stacks", APP / "agents")
-FORBIDDEN = ("sqlalchemy", "app.db", "app.core.runs", "app.core.queue", "app.launcher", "app.api", "app.scm")
+FORBIDDEN = (
+    "sqlalchemy",
+    "app.db",
+    "app.core.runs",
+    "app.core.queue",
+    "app.core.approvals",
+    "app.launcher",
+    "app.api",
+    "app.scm",
+)
 
 
 def _imports(path: Path) -> set[str]:

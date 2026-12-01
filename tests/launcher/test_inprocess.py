@@ -12,6 +12,7 @@ from app.db.models import Artifact
 from app.db.session import session_scope
 from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
+from app.scm.base import PullRequest, ScmError
 from app.worker.client import ControlPlaneClient
 from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
@@ -169,3 +170,67 @@ def test_get_job_carries_autonomy(session_factory: sessionmaker[Session]) -> Non
     with session_scope(session_factory) as s:
         RunService(s).get_run(rid).job.work_item.repository.autonomy_level = "autonomous"
     assert client.get_job(rid).autonomy == "autonomous"
+
+
+def test_inprocess_request_and_reply(session_factory: sessionmaker[Session]) -> None:
+    import time
+
+    from app.core.approvals import ApprovalService
+    from app.core.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
+    from app.core.states import Stage
+
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    request = HumanRequest(RequestKind.PLAN, Stage.PLAN, "plan", (Decision.APPROVE,))
+    req_id = client.request_human(rid, request)
+    assert load(session_factory, rid).status == RunStatus.AWAITING_APPROVAL
+    assert client.human_reply(rid, req_id, wait_s=0).status is RequestStatus.PENDING
+
+    def decide_later() -> None:
+        time.sleep(0.2)
+        with session_scope(session_factory) as s:
+            ApprovalService(s).decide(req_id, HumanDecision(Decision.APPROVE), actor="me")
+
+    threading.Thread(target=decide_later).start()
+    started = time.monotonic()
+    reply = client.human_reply(rid, req_id, wait_s=2)
+    assert time.monotonic() - started < 1
+    assert reply.status is RequestStatus.DECIDED
+    assert reply.decision == HumanDecision(Decision.APPROVE, actor="me")
+    assert load(session_factory, rid).status == RunStatus.RUNNING
+
+
+class _FakeScm:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, str, str]] = []
+
+    def create_or_update_pr(self, repo_url: str, *, head: str, base: str, title: str, body: str) -> "PullRequest":
+        self.calls.append((repo_url, head, base, title, body))
+        return PullRequest(5, "http://localhost:3000/sdlc/r/pulls/5")
+
+
+def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[Session]) -> None:
+    scm = _FakeScm()
+    off_host = claimed_run(session_factory)  # repository file:///r.git
+    on_host = queue_run(session_factory, url="http://localhost:3000/sdlc/r.git")
+    with session_scope(session_factory) as s:
+        RunService(s).transition(on_host, RunStatus.RUNNING, actor="system")
+    client = InProcessControlPlaneClient(
+        session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
+    )
+    with pytest.raises(ScmError, match="not on the configured Git host"):
+        client.open_pr(off_host, title="t", body="b")
+    assert client.open_pr(on_host, title="Add x", body="body") == "http://localhost:3000/sdlc/r/pulls/5"
+    assert scm.calls == [("http://localhost:3000/sdlc/r.git", f"agent/wi-{on_host}", "main", "Add x", "body")]
+    with session_scope(session_factory) as s:
+        run = RunService(s).get_run(on_host)
+        assert (run.status, run.job.work_item.pr_url) == (RunStatus.PR_OPEN, "http://localhost:3000/sdlc/r/pulls/5")
+    no_scm = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    assert no_scm.open_pr(off_host, title="t", body="b") is None
+    sneaky = InProcessControlPlaneClient(
+        session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000"
+    )
+    with session_scope(session_factory) as s:
+        RunService(s).get_run(off_host).job.work_item.repository.url = "http://localhost:30000/sdlc/r.git"
+    with pytest.raises(ScmError):
+        sneaky.open_pr(off_host, title="t", body="b")

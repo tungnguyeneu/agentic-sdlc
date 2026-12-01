@@ -3,28 +3,56 @@
 import hashlib
 import logging
 import re
+import time
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.approvals import ApprovalService
+from app.core.human import HumanReply, HumanRequest, RequestStatus
 from app.core.runs import RunService
 from app.core.states import RunStatus, Stage
 from app.core.validation import run_branch_name
 from app.db.models import Artifact
 from app.db.session import session_scope
+from app.scm.base import ScmClient, ScmError
 from app.worker.client import JobSpec, StageReport
 
 WORKER = "worker"
 FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED})
 ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+REPLY_POLL_S = 0.5
 run_logger = logging.getLogger("app.worker.run")
 
 
+def on_git_host(repo_url: str, base_url: str) -> bool:
+    """Whether the repository lives on the configured Git host (same scheme, host and port, under its path)."""
+    repo, base = urlsplit(repo_url), urlsplit(base_url)
+    prefix = base.path.rstrip("/") + "/"
+    return (
+        bool(base.netloc) and (repo.scheme, repo.netloc) == (base.scheme, base.netloc) and repo.path.startswith(prefix)
+    )
+
+
 class InProcessControlPlaneClient:
-    def __init__(self, session_factory: sessionmaker[Session], *, artifact_dir: Path) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        artifact_dir: Path,
+        approval_expiry: timedelta = timedelta(hours=24),
+        scm: Callable[[], ScmClient | None] = lambda: None,
+        git_base_url: str = "",
+    ) -> None:
         self._factory = session_factory
         self._artifact_dir = artifact_dir
+        self._approval_expiry = approval_expiry
+        self._scm = scm
+        self._git_base_url = git_base_url
 
     def get_job(self, run_id: int) -> JobSpec:
         with session_scope(self._factory) as s:
@@ -102,3 +130,36 @@ class InProcessControlPlaneClient:
             raise ValueError(f"a worker may only finish a run as DONE, FAILED or ESCALATED, not {status}")
         with session_scope(self._factory) as s:
             RunService(s).transition(run_id, status, actor=WORKER, error=error)
+
+    def request_human(self, run_id: int, request: HumanRequest) -> int:
+        with session_scope(self._factory) as s:
+            return ApprovalService(s).create(run_id, request, expires_in=self._approval_expiry, actor=WORKER).id
+
+    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
+        deadline = time.monotonic() + wait_s
+        while True:
+            with session_scope(self._factory) as s:
+                reply = ApprovalService(s).reply(run_id, request_id)
+            remaining = deadline - time.monotonic()
+            if reply.status is not RequestStatus.PENDING or remaining <= 0:
+                return reply
+            time.sleep(min(REPLY_POLL_S, remaining))
+
+    def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
+        scm = self._scm()
+        if scm is None:
+            return None
+        job = self.get_job(run_id)
+        if not on_git_host(job.repository_url, self._git_base_url):
+            raise ScmError("repository is not on the configured Git host")
+        try:
+            pr = scm.create_or_update_pr(
+                job.repository_url, head=job.run_branch, base=job.base_branch, title=title, body=body
+            )
+        finally:
+            close = getattr(scm, "close", None)
+            if callable(close):
+                close()
+        with session_scope(self._factory) as s:
+            RunService(s).record_pr(run_id, number=pr.number, url=pr.url, actor=WORKER)
+        return pr.url
