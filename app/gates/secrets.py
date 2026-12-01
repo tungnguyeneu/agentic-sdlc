@@ -11,6 +11,8 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("anthropic-key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
     ("openai-key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
     ("slack-token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("sonar-token", re.compile(r"sq[uap]_[0-9a-f]{40}")),
+    ("openrouter-key", re.compile(r"sk-or-v1-[0-9a-f]{64}")),
 )
 MIN_SECRET_LENGTH = 8
 

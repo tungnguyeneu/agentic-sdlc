@@ -145,3 +145,9 @@ class FakeWorkspace:
 
     def push(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> None:
         pass
+
+    def fetch(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
+        return self.head()
+
+    def fast_forward(self, sha: str) -> None:
+        pass

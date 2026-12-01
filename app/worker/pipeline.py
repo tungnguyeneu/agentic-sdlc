@@ -21,8 +21,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from app.agents.base import AgentUsage
+from app.agents.plan import PlanDoc
 from app.agents.triage import Triage
-from app.core.human import Decision, HumanDecision, HumanRequest, RequestKind, allowed_reentry, required_approvals
+from app.core.human import (
+    Decision,
+    HumanDecision,
+    HumanReply,
+    HumanRequest,
+    RequestKind,
+    allowed_reentry,
+    required_approvals,
+)
 from app.core.repo_config import RepoConfig, load_repo_config
 from app.core.states import PIPELINE, RunStatus, Stage, stages_from
 from app.gates.base import GateResult
@@ -32,6 +41,7 @@ from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.stacks.base import StackPack
 from app.worker.client import ControlPlaneClient, JobSpec, StageReport
 from app.worker.human import HumanLoop, RunEnded, render_human_feedback, wait_for_human
+from app.worker.publish import Publisher, PushRejected, pr_text, publish
 from app.workspace.base import Workspace
 
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
@@ -187,6 +197,50 @@ def _run_triage(
     return found, report
 
 
+FLAGGED_PREFIXES = ("build-files-", "sonar-hotspots-")
+
+
+class _FlaggingClient:
+    """The run's client, remembering the names of artifacts flagged for the pre-PR approval (build files, hotspots)."""
+
+    def __init__(self, inner: ControlPlaneClient) -> None:
+        self.inner = inner
+        self.flagged: list[str] = []
+
+    def get_job(self, run_id: int) -> JobSpec:
+        return self.inner.get_job(run_id)
+
+    def stage_started(self, run_id: int, stage: Stage) -> None:
+        self.inner.stage_started(run_id, stage)
+
+    def stage_finished(self, run_id: int, report: StageReport) -> None:
+        self.inner.stage_finished(run_id, report)
+
+    def log(self, run_id: int, stage: Stage | None, level: str, text: str) -> None:
+        self.inner.log(run_id, stage, level, text)
+
+    def heartbeat(self, run_id: int) -> None:
+        self.inner.heartbeat(run_id)
+
+    def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
+        version = self.inner.put_artifact(run_id, name, content)
+        if name.startswith(FLAGGED_PREFIXES) and name not in self.flagged:
+            self.flagged.append(name)
+        return version
+
+    def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
+        self.inner.finish_run(run_id, status, error)
+
+    def request_human(self, run_id: int, request: HumanRequest) -> int:
+        return self.inner.request_human(run_id, request)
+
+    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
+        return self.inner.human_reply(run_id, request_id, wait_s=wait_s)
+
+    def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
+        return self.inner.open_pr(run_id, title=title, body=body)
+
+
 def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
@@ -221,9 +275,10 @@ class _RunLoop:
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
         triage: TriageFn | None = None,
         human: HumanLoop | None = None,
+        publisher: Publisher | None = None,
     ) -> None:
         self.run_id = run_id
-        self.client = client
+        self.client = _FlaggingClient(client)
         self.job = job
         self.ws = ws
         self.config = config
@@ -249,6 +304,8 @@ class _RunLoop:
         self.change_rounds: Counter[RequestKind] = Counter()
         self.change_requests = 0
         self.plan_version: int | None = None
+        self.publisher = publisher
+        self.summaries: dict[Stage, str] = {}
 
     def run(self) -> RunStatus:
         try:
@@ -264,6 +321,11 @@ class _RunLoop:
             self.attempts[stage] += 1
             self.client.heartbeat(self.run_id)
             self.client.stage_started(self.run_id, stage)
+            if stage is Stage.PR and self.publisher is not None:
+                end = self._pr_stage(self.publisher)
+                if end is not None:
+                    return end
+                continue
             ctx = self._context(stage)
             report, gate, _outcome = self._run_stage(stage, ctx)
             self.tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
@@ -320,6 +382,8 @@ class _RunLoop:
         assert report.checkpoint_sha is not None
         self._record_checkpoint(stage, report.checkpoint_sha)
         self.feedback.pop(stage, None)
+        if report.summary:
+            self.summaries[stage] = report.summary
         self.client.stage_finished(self.run_id, report)
         pack = self.paths.pack
         if stage is Stage.IMPLEMENT and pack is not None:
@@ -492,6 +556,93 @@ class _RunLoop:
         self.client.finish_run(self.run_id, RunStatus.FAILED, error=report.summary)
         return RunStatus.FAILED
 
+    def _pr_text(self) -> tuple[str, str]:
+        path = self.ws.root / PLAN_PATH
+        try:
+            plan = PlanDoc.model_validate_json(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
+        except ValueError:
+            plan = None
+        pack = self.paths.pack
+        build_files = (
+            sorted({c.path for c in self.ws.changed_paths(self.base_sha) if c.path in pack.dependency_files})
+            if pack is not None
+            else []
+        )
+        return pr_text(self.job, plan, self.summaries, self.client.flagged, build_files)
+
+    def _push_allowed(self) -> tuple[str, ...]:
+        allowed = dict.fromkeys(p for stage in PIPELINE for p in self.paths.allowed(stage))
+        return (*allowed, *sorted(self.human_paths))
+
+    def _push_protected(self) -> tuple[str, ...]:
+        """ALWAYS_PROTECTED (added by the diff gate), the run's and the pack's protected paths. `.sdlc/plan.json` is
+        pushed on purpose: reviewers see the acceptance criteria."""
+        pack = self.paths.pack
+        return (*self.paths.protected, *(pack.protected(Stage.PR) if pack is not None else ()))
+
+    def _push(self, publisher: Publisher, message: str) -> str:
+        """Squash since the last push, gate and push. The remote history only grows: no push needs --force."""
+        onto = self.last_pushed or self.base_sha
+        with _heartbeating(self.client, self.run_id, self.heartbeat_interval_s):
+            sha = publish(
+                self.ws,
+                self.job,
+                publisher,
+                onto=onto,
+                base_sha=self.base_sha,
+                message=message,
+                allowed=self._push_allowed(),
+                protected=self._push_protected(),
+                ignorable=self.paths.ignorable,
+            )
+        self.parents[sha] = onto
+        self.last_pushed = self.checkpoint = sha
+        return sha
+
+    def _pr_stage(self, publisher: Publisher) -> RunStatus | None:
+        """Render the PR, ask for the pre-PR approval, push, then have the control plane open the PR."""
+        stage = Stage.PR
+        try:
+            title, body = self._pr_text()
+            patch, cut = self.ws.diff_text(self.base_sha, max_chars=MAX_DIFF_ARTIFACT_CHARS)
+        except Exception as exc:
+            return self._failed(StageReport(stage=stage, passed=False, summary=_error(exc)))
+        patch_bytes = (patch + ("\n[truncated]\n" if cut else "")).encode()
+        pr_md = f"# {title}\n\n{body}".encode()
+        content = patch_bytes + b"\0" + pr_md
+        if not self._still_valid(RequestKind.PRE_PR, content):
+            artifacts = (
+                ("diff.patch", self.client.put_artifact(self.run_id, "diff.patch", patch_bytes)),
+                ("pr.md", self.client.put_artifact(self.run_id, "pr.md", pr_md)),
+            )
+            if RequestKind.PRE_PR in self.required:
+                end = self._approve(RequestKind.PRE_PR, stage, content, artifacts, f"Ready for PR: {title}")
+                if end is not None:
+                    return end
+                if self.queue:  # changes requested: back to an earlier stage
+                    summary = f"changes requested: re-entering {self.queue[0].value}"
+                    self.client.stage_finished(self.run_id, StageReport(stage=stage, passed=False, summary=summary))
+                    return None
+        try:
+            sha = self._push(publisher, f"{title}\n\nagentic-sdlc run {self.run_id}")
+        except PushRejected as exc:
+            return self._failed(StageReport(stage=stage, passed=False, summary=str(exc)))
+        except Exception as exc:
+            return self._failed(StageReport(stage=stage, passed=False, summary=f"push failed: {_error(exc)}"))
+        self.stage_checkpoints[stage] = sha
+        try:
+            url = self.client.open_pr(self.run_id, title=title, body=body)
+        except Exception as exc:
+            return self._failed(StageReport(stage=stage, passed=False, summary=f"PR not opened: {_error(exc)}"))
+        summary = f"pr: pushed {sha[:12]} to {self.job.run_branch}; " + (
+            f"PR {url}" if url else "no PR opened (no Git host API token)"
+        )
+        self.client.stage_finished(
+            self.run_id, StageReport(stage=stage, passed=True, summary=summary, checkpoint_sha=sha)
+        )
+        self.client.finish_run(self.run_id, RunStatus.DONE)
+        return RunStatus.DONE
+
     def _descends(self, sha: str, ancestor: str) -> bool:
         seen: str | None = sha
         while seen is not None:
@@ -523,11 +674,14 @@ def run_worker(
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     triage: TriageFn | None = None,
     human: HumanLoop | None = None,
+    publisher: Publisher | None = None,
 ) -> RunStatus:
     """Run every stage from the job's entry stage. Client errors propagate to the launcher.
 
     `pack` supplies the per-stage allowlists, protected paths and ignorable build outputs; explicit `allowlists` win.
     Without `human` the run asks no one: no approvals, and an escalation ends the worker (the pre-M6 behaviour).
+    With `publisher` the PR stage squashes, gates and pushes the run branch and has the control plane open the PR;
+    without it the PR stage is a dummy.
     """
     paths = _Paths(allowlists or {}, protected, pack)
     job = client.get_job(run_id)
@@ -550,6 +704,7 @@ def run_worker(
             heartbeat_interval_s=heartbeat_interval_s,
             triage=triage,
             human=human,
+            publisher=publisher,
         )
     except Exception as exc:
         error = f"workspace setup failed: {_error(exc)}"

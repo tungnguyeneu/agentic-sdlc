@@ -15,8 +15,9 @@ def pre_push_gate(
     allowed: Sequence[str],
     protected: Sequence[str],
     secret_values: Sequence[str],
+    ignorable: Sequence[str] = (),
 ) -> GateResult:
-    diff = check_diff(ws, base, allowed=allowed, protected=protected)
+    diff = check_diff(ws, base, allowed=allowed, protected=protected, ignorable=ignorable)
     findings = [*diff.findings, *scan_text(ws.added_text(base), secret_values)]
     if findings:
         return GateResult(

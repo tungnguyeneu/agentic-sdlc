@@ -59,23 +59,39 @@ class GitWorkspace:
         self._git("reset", "--quiet", "--soft", onto)
         return self.commit_checkpoint(message)
 
+    def _askpass_env(self, username: str | None, token_file: Path | None) -> dict[str, str] | None:
+        if token_file is None:
+            return None
+        return {
+            "GIT_ASKPASS": str(write_askpass(self._state)),
+            "SDLC_GIT_USERNAME": username or "",
+            "SDLC_GIT_TOKEN_FILE": str(token_file),
+        }
+
     def push(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> None:
         """Push HEAD to `branch` on `url`. No force. The token, if any, is read from a file by GIT_ASKPASS."""
         validate_repo_url(url)
         validate_branch_name(branch)
-        extra_env: dict[str, str] | None = None
-        if token_file is not None:
-            extra_env = {
-                "GIT_ASKPASS": str(write_askpass(self._state)),
-                "SDLC_GIT_USERNAME": username or "",
-                "SDLC_GIT_TOKEN_FILE": str(token_file),
-            }
         git(
             ["push", "--quiet", "--", url, f"HEAD:refs/heads/{branch}"],
             cwd=self._root,
             home=self._state,
-            extra_env=extra_env,
+            extra_env=self._askpass_env(username, token_file),
         )
+
+    def fetch(self, url: str, branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
+        validate_repo_url(url)
+        validate_branch_name(branch)
+        git(
+            ["fetch", "--quiet", "--no-tags", "--", url, f"+refs/heads/{branch}:refs/sdlc/remote"],
+            cwd=self._root,
+            home=self._state,
+            extra_env=self._askpass_env(username, token_file),
+        )
+        return _decode(self._git("rev-parse", "refs/sdlc/remote^{commit}")).strip()
+
+    def fast_forward(self, sha: str) -> None:
+        self._git("merge", "--quiet", "--ff-only", "--no-edit", sha)
 
     def clone(self, url: str, base_branch: str) -> str:
         validate_repo_url(url)

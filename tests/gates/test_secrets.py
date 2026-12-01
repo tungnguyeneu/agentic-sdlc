@@ -10,6 +10,8 @@ SAMPLES = {
     "anthropic-key": "sk-ant-" + "c" * 24,
     "openai-key": "sk-" + "d" * 40,
     "slack-token": "xoxb-1234567890-abc",
+    "sonar-token": "sonar.token=sqa_" + "e" * 40,
+    "openrouter-key": "sk-or-v1-" + "f" * 64,
 }
 
 
@@ -32,3 +34,8 @@ def test_exact_value_found_and_redacted() -> None:
 
 def test_short_values_ignored() -> None:
     assert scan_text("abc abc", ["abc"]) == []
+
+
+def test_secret_patterns_sonar_openrouter() -> None:
+    assert "pattern: sonar-token" in scan_text("token=squ_" + "a1" * 20, [])
+    assert "pattern: openrouter-key" in scan_text("key: sk-or-v1-" + "0f" * 32, [])
