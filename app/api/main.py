@@ -1,5 +1,6 @@
 """Control plane FastAPI application."""
 
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -24,12 +25,13 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
             yield
             return
         artifact_dir = settings.work_dir / "artifacts"
+        stop = threading.Event()
         launcher = InProcessLauncher(
             factory,
             max_parallel=settings.max_parallel_runs,
             worker_fn=default_worker_fn(settings),
             artifact_dir=artifact_dir,
-            make_client=client_factory(settings, factory, artifact_dir),
+            make_client=client_factory(settings, factory, artifact_dir, stop=stop),
         )
         dispatcher = Dispatcher(
             factory,
@@ -42,6 +44,7 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
             yield
         finally:
             dispatcher.stop()
+            stop.set()  # workers waiting for a human return; their runs are INTERRUPTED at the next startup
             launcher.shutdown(wait=False)
 
     app = FastAPI(title="agentic-sdlc control plane", lifespan=lifespan)

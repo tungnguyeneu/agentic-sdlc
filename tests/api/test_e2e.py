@@ -105,3 +105,19 @@ def test_run_goes_to_done_through_dispatcher(sqlite_url: str, tmp_path: Path) ->
 @pytest.mark.postgres
 def test_run_goes_to_done_postgres(pg_url: str, tmp_path: Path) -> None:
     _run_to_done(pg_url, tmp_path)
+
+
+def test_shutdown_releases_waiting_worker(sqlite_url: str, tmp_path: Path) -> None:
+    """Stopping the control plane ends a worker that waits for a human (review finding: the process hung at exit).
+    The run stays waiting; the next startup marks it INTERRUPTED."""
+    import threading
+
+    settings = Settings(_env_file=None, database_url=sqlite_url, dispatch_interval_s=0.05, work_dir=tmp_path / "work")
+    with TestClient(create_app(settings)) as client:
+        repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp_path)}).json()
+        run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
+        _wait(client, run["id"], lambda b: b["status"] == "AWAITING_APPROVAL")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(t.name.startswith("worker") for t in threading.enumerate()):
+        time.sleep(0.05)
+    assert not [t.name for t in threading.enumerate() if t.name.startswith("worker")]

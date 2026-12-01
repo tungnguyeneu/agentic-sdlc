@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -21,6 +22,7 @@ from app.db.models import Artifact
 from app.db.session import session_scope
 from app.scm.base import ScmClient, ScmError
 from app.worker.client import JobSpec, StageReport
+from app.worker.human import RunEnded
 
 WORKER = "worker"
 FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED})
@@ -47,12 +49,14 @@ class InProcessControlPlaneClient:
         approval_expiry: timedelta = timedelta(hours=24),
         scm: Callable[[], ScmClient | None] = lambda: None,
         git_base_url: str = "",
+        stop: threading.Event | None = None,
     ) -> None:
         self._factory = session_factory
         self._artifact_dir = artifact_dir
         self._approval_expiry = approval_expiry
         self._scm = scm
         self._git_base_url = git_base_url
+        self._stop = stop or threading.Event()  # set when the control plane shuts down: waiting workers end
 
     def get_job(self, run_id: int) -> JobSpec:
         with session_scope(self._factory) as s:
@@ -143,7 +147,9 @@ class InProcessControlPlaneClient:
             remaining = deadline - time.monotonic()
             if reply.status is not RequestStatus.PENDING or remaining <= 0:
                 return reply
-            time.sleep(min(REPLY_POLL_S, remaining))
+            if self._stop.wait(min(REPLY_POLL_S, remaining)):
+                # The run keeps waiting in the database; the next startup marks it INTERRUPTED.
+                raise RunEnded(RunStatus.INTERRUPTED, "control plane stopping")
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         scm = self._scm()

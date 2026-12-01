@@ -47,8 +47,15 @@ def make_scm(settings: Settings) -> ScmClient | None:
     return GiteaClient(settings.git_base_url, read_secret_file(settings.git_api_token_file, "Git API token file"))
 
 
-def client_factory(settings: Settings, session_factory: sessionmaker[Session], artifact_dir: Path) -> ClientFactory:
-    """In-process clients with the approval expiry and the Git host (PR creation) from the settings."""
+def client_factory(
+    settings: Settings,
+    session_factory: sessionmaker[Session],
+    artifact_dir: Path,
+    *,
+    stop: threading.Event | None = None,
+) -> ClientFactory:
+    """In-process clients with the approval expiry and the Git host (PR creation) from the settings. Setting `stop`
+    ends every worker that waits for a human (control plane shutdown)."""
 
     def make() -> ControlPlaneClient:
         return InProcessControlPlaneClient(
@@ -57,6 +64,7 @@ def client_factory(settings: Settings, session_factory: sessionmaker[Session], a
             approval_expiry=timedelta(hours=settings.approval_expiry_h),
             scm=functools.partial(make_scm, settings),
             git_base_url=settings.git_base_url,
+            stop=stop,
         )
 
     return make
