@@ -69,6 +69,7 @@ class Run(Base):
     status: Mapped[str] = mapped_column(String(32))
     current_stage: Mapped[str | None] = mapped_column(String(32))
     worker_token_hash: Mapped[str | None] = mapped_column(String(128))
+    launcher: Mapped[str] = mapped_column(String(16), default="docker", server_default="docker")
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _ts()

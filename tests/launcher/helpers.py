@@ -57,3 +57,8 @@ def load(factory: sessionmaker[Session], run_id: int) -> Run:
         run = RunService(s).get_run(run_id)
         _ = run.stage_results, run.job.status
         return run
+
+
+def set_launcher(factory: sessionmaker[Session], run_id: int, launcher: str) -> None:
+    with session_scope(factory) as s:
+        s.get(Run, run_id).launcher = launcher  # type: ignore[union-attr]

@@ -10,6 +10,7 @@ from sqlalchemy.orm import object_session
 from app.api.deps import SessionDep, SettingsDep
 from app.api.schemas import MAX_ID, ArtifactOut, RunCreate, RunOut, StageOut
 from app.core.runs import NotFound, RunService
+from app.core.settings import Settings, allowed_launchers
 from app.db.models import ApprovalRequest, Artifact, Run
 from sdlc_contract.human import RequestStatus
 from sdlc_contract.states import InvalidTransition, RunStatus
@@ -18,6 +19,15 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
 RunId = Annotated[int, Path(ge=1, le=MAX_ID)]
 ArtifactName = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$")]
 MAX_ARTIFACT_BYTES = 8_000_000
+
+
+def choose_launcher(settings: Settings, asked: str | None) -> str:
+    """The run's launcher: the one asked for if this control plane enables it (422 otherwise), else the default."""
+    if asked is None:
+        return settings.launcher
+    if asked not in allowed_launchers(settings):
+        raise HTTPException(status_code=422, detail=f"launcher {asked} is not enabled on this control plane")
+    return asked
 
 
 def to_run_out(run: Run) -> RunOut:
@@ -47,17 +57,20 @@ def to_run_out(run: Run) -> RunOut:
         run_branch=run.job.work_item.branch,
         repository_name=run.job.work_item.repository.name,
         job_kind=run.job.kind,
+        launcher=run.launcher,
     )
 
 
 @router.post("", status_code=201)
 def create_run(body: RunCreate, session: SessionDep, settings: SettingsDep) -> RunOut:
+    launcher = choose_launcher(settings, body.launcher)
     try:
         run = RunService(session).create_run(
             repository_id=body.repository_id,
             base_branch=body.base_branch,
             request_text=body.request_text,
             actor=settings.local_user,
+            launcher=launcher,
         )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="repository not found") from exc

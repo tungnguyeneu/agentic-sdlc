@@ -62,6 +62,7 @@ class RunCreate(BaseModel):
     repository_id: DbId
     base_branch: BranchName = "main"
     request_text: Text = Field(min_length=1, max_length=20000)
+    launcher: Literal["local", "docker"] | None = None  # None: the server default (SDLC_LAUNCHER)
 
 
 class StageOut(BaseModel):
@@ -97,6 +98,7 @@ class RunOut(BaseModel):
     run_branch: str | None = None
     repository_name: str = ""
     job_kind: str = "initial"
+    launcher: str = "docker"
 
 
 class FollowUpIn(BaseModel):
@@ -104,6 +106,7 @@ class FollowUpIn(BaseModel):
 
     request_text: Text = Field(min_length=1, max_length=20000)
     entry_stage: Literal[Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT] = Stage.PLAN
+    launcher: Literal["local", "docker"] | None = None  # None: the server default (SDLC_LAUNCHER)
 
 
 class JobOut(BaseModel):

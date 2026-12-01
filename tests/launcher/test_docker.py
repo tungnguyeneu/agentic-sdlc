@@ -104,6 +104,10 @@ def test_docker_run_argv_hardening(session_factory: sessionmaker[Session], tmp_p
         "sdlc-worker",
         "--run-id",
         str(rid),
+        "--control-plane",
+        "http://127.0.0.1:8100",
+        "--token-file",
+        "/run/secrets/run_token",
     ]
     key = hashlib.sha256(b"http://localhost:3000/sdlc/r.git").hexdigest()[:16]
     assert f"{tmp_path / 'work' / 'cache' / key}:/work/cache/{key}" in argv
@@ -215,10 +219,16 @@ def test_create_app_picks_docker_launcher(
     sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> None:
     settings = Settings(
-        _env_file=None, database_url=sqlite_url, launcher="docker", work_dir=tmp_path, dispatch_interval_s=60
+        _env_file=None,
+        database_url=sqlite_url,
+        launcher="docker",
+        launchers="docker",
+        work_dir=tmp_path,
+        dispatch_interval_s=60,
     )
     with TestClient(create_app(settings, session_factory)) as client:
-        assert isinstance(client.app.state.launcher, DockerLauncher)  # type: ignore[attr-defined]
+        launchers = client.app.state.launcher.launchers  # type: ignore[attr-defined]
+        assert list(launchers) == ["docker"] and isinstance(launchers["docker"], DockerLauncher)
 
 
 def test_tmp_is_exec_and_pid1_is_init(session_factory: sessionmaker[Session], tmp_path: Path) -> None:

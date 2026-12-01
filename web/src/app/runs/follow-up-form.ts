@@ -6,7 +6,7 @@ import { Select } from 'primeng/select';
 import { Textarea } from 'primeng/textarea';
 
 import { ApiService, apiError } from '../api/api.service';
-import { FOLLOW_UP_ENTRY, RunOut, Stage } from '../api/models';
+import { FOLLOW_UP_ENTRY, FollowUpIn, LAUNCHERS, Launcher, RunOut, Stage } from '../api/models';
 
 /** A follow-up job on the run's work item: continues its branch and PR. Offered once the run is DONE or FAILED. */
 @Component({
@@ -21,6 +21,9 @@ import { FOLLOW_UP_ENTRY, RunOut, Stage } from '../api/models';
         <label for="entry-stage">Start at</label>
         <p-select inputId="entry-stage" name="entry" [options]="entries" [ngModel]="entryStage()"
                   (ngModelChange)="entryStage.set($event)" />
+        <label for="follow-up-launcher">Worker</label>
+        <p-select inputId="follow-up-launcher" name="launcher" [options]="launchers" placeholder="Server default"
+                  [showClear]="true" [ngModel]="launcher()" (ngModelChange)="launcher.set($event ?? null)" />
         @if (error()) {
           <p class="error">{{ error() }}</p>
         }
@@ -42,6 +45,8 @@ export class FollowUpForm {
   readonly entries = [...FOLLOW_UP_ENTRY];
   readonly requestText = signal('');
   readonly entryStage = signal<Stage>('plan');
+  readonly launchers = [...LAUNCHERS];
+  readonly launcher = signal<Launcher | null>(null);
   readonly busy = signal(false);
   readonly error = signal('');
   readonly visible = computed(() => ['DONE', 'FAILED'].includes(this.run().status));
@@ -52,7 +57,11 @@ export class FollowUpForm {
     }
     this.busy.set(true);
     this.error.set('');
-    const body = { request_text: this.requestText(), entry_stage: this.entryStage() };
+    const body: FollowUpIn = { request_text: this.requestText(), entry_stage: this.entryStage() };
+    const launcher = this.launcher();
+    if (launcher !== null) {
+      body.launcher = launcher;
+    }
     this.api.createFollowUp(this.run().work_item_id, body).subscribe({
       next: (created) => void this.router.navigate(['/runs', created.id]),
       error: (e: unknown) => {

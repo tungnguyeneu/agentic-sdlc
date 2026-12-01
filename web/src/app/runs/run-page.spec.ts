@@ -29,6 +29,7 @@ function run(extra: Partial<RunOut> = {}): RunOut {
     run_branch: 'agent/wi-5',
     repository_name: 'sample',
     job_kind: 'initial',
+    launcher: 'local',
     ...extra,
   };
 }
@@ -62,6 +63,11 @@ describe('RunPage', () => {
     expect(el.querySelector('img')).toBeNull();
     expect(el.textContent).toContain(HOSTILE);
     expect(el.querySelector('.logs')?.textContent).toContain(HOSTILE);
+  });
+
+  it('shows the launcher', async () => {
+    const el = await render(run({ launcher: 'docker' }));
+    expect(el.querySelector('.launcher')?.textContent).toContain('docker');
   });
 
   it('shows approval and PR links', async () => {

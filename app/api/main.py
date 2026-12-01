@@ -12,12 +12,27 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.routes import approvals, events, internal, repositories, runs, work_items
 from app.api.web import mount_web
 from app.api.worker_api import WorkerApi
-from app.core.settings import Settings, get_settings
+from app.core.settings import Settings, allowed_launchers, get_settings
 from app.db.session import make_engine, make_session_factory
 from app.launcher.base import RunLauncher
 from app.launcher.common import make_scm
 from app.launcher.dispatcher import Dispatcher
 from app.launcher.docker import DockerLauncher
+from app.launcher.local import LocalLauncher
+from app.launcher.router import LauncherRouter
+
+
+def _launchers(settings: Settings, factory: sessionmaker[Session]) -> RunLauncher:
+    """The enabled launchers (`SDLC_LAUNCHERS`) behind a router that follows each run's `launcher`."""
+    enabled: dict[str, RunLauncher] = {}
+    for name in sorted(allowed_launchers(settings)):
+        if name == "docker":
+            docker = DockerLauncher(factory, settings, max_parallel=settings.max_parallel_runs)
+            docker.reconcile()
+            enabled[name] = docker
+        else:
+            enabled[name] = LocalLauncher(factory, settings, max_parallel=settings.max_parallel_runs)
+    return LauncherRouter(factory, enabled)
 
 
 def create_app(
@@ -29,6 +44,7 @@ def create_app(
     """Build the app. Never connects to the database; the dispatcher starts in the lifespan. `launcher` replaces the
     configured launcher (tests)."""
     settings = settings or get_settings()
+    allowed_launchers(settings)  # a wrong SDLC_LAUNCHER / SDLC_LAUNCHERS fails at startup
     factory = session_factory or make_session_factory(make_engine(settings.database_url))
 
     artifact_dir = settings.work_dir / "artifacts"
@@ -42,12 +58,7 @@ def create_app(
             finally:
                 stop.set()
             return
-        if launcher is None:
-            docker = DockerLauncher(factory, settings, max_parallel=settings.max_parallel_runs)
-            docker.reconcile()
-            active: RunLauncher = docker
-        else:
-            active = launcher
+        active = launcher if launcher is not None else _launchers(settings, factory)
         app.state.launcher = active
         dispatcher = Dispatcher(
             factory,

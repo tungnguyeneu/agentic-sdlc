@@ -126,7 +126,8 @@ def docker_run_argv(
             env[variable] = f"/run/secrets/{mount}"
     for key, value in env.items():
         argv += ["-e", f"{key}={value}"]
-    return [*argv, image, "sdlc-worker", "--run-id", str(run_id)]
+    worker = ["sdlc-worker", "--run-id", str(run_id), "--control-plane", settings.control_plane_url]
+    return [*argv, image, *worker, "--token-file", "/run/secrets/run_token"]
 
 
 def worker_image(stack: str, tag: str) -> str:
@@ -134,7 +135,7 @@ def worker_image(stack: str, tag: str) -> str:
     return f"agentic-sdlc-worker-{stack}:{tag}"
 
 
-def _write_private(path: Path, value: str) -> None:
+def write_private(path: Path, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -190,7 +191,7 @@ class DockerLauncher:
             token = service.issue_worker_token(run_id)
         secrets_dir = work / "secrets" / str(run_id)
         token_file = secrets_dir / "run_token"
-        _write_private(token_file, token)
+        write_private(token_file, token)
         key = repo_key(url)
         run_dir, cache_dir, locks_dir = work / "runs" / str(run_id), work / "cache" / key, work / "sonar-locks"
         for directory in (run_dir, cache_dir, locks_dir):

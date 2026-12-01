@@ -153,3 +153,24 @@ def test_run_out_has_request_and_branch(client: TestClient) -> None:
         f"agent/wi-{body['work_item_id']}",
         "sample",
     )
+
+
+def test_launcher_per_run(client: TestClient) -> None:
+    repo_id = make_repo(client)
+    assert _create(client, repo_id)["launcher"] == "local"  # the server default (SDLC_LAUNCHER)
+    assert _create(client, repo_id, launcher="docker")["launcher"] == "docker"
+    r = client.post("/api/runs", json={"repository_id": repo_id, "request_text": "x", "launcher": "k8s"})
+    assert r.status_code == 422
+
+
+def test_disabled_launcher_refused(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
+    from app.api.main import create_app
+    from app.core.settings import Settings
+
+    settings = Settings(
+        _env_file=None, database_url=sqlite_url, dispatcher_enabled=False, launcher="docker", launchers="docker"
+    )
+    with TestClient(create_app(settings, session_factory)) as client:
+        repo_id = make_repo(client)
+        r = client.post("/api/runs", json={"repository_id": repo_id, "request_text": "x", "launcher": "local"})
+        assert r.status_code == 422 and "local" in r.text

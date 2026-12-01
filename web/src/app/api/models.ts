@@ -57,7 +57,12 @@ export interface RunOut {
   run_branch: string | null;
   repository_name: string;
   job_kind: string;
+  launcher: Launcher;
 }
+
+/** Where a run's worker runs: a local subprocess (dev) or a container. Omitted: the server default. */
+export type Launcher = 'local' | 'docker';
+export const LAUNCHERS: readonly Launcher[] = ['local', 'docker'];
 
 export type MessageType = 'info' | 'instruction' | 'pause' | 'resume' | 'cancel';
 export const MESSAGE_TYPES: readonly MessageType[] = ['info', 'instruction', 'pause', 'resume', 'cancel'];
@@ -89,6 +94,7 @@ export const FOLLOW_UP_ENTRY: readonly Stage[] = ['plan', 'tests', 'implement'];
 export interface FollowUpIn {
   request_text: string;
   entry_stage: Stage;
+  launcher?: Launcher;
 }
 
 export interface JobOut {
@@ -114,6 +120,7 @@ export interface RunCreate {
   repository_id: number;
   base_branch?: string;
   request_text: string;
+  launcher?: Launcher;
 }
 
 export type RequestKind = 'plan' | 'tests' | 'pre_pr' | 'question' | 'escalation' | 'manual_fix';

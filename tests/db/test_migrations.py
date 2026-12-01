@@ -84,3 +84,46 @@ def test_migration_0003_adds_usage_columns(tmp_path: Path) -> None:
         assert not {"input_tokens", "output_tokens", "cost_usd"} & columns
     finally:
         engine.dispose()
+
+
+def test_0007_sets_docker_on_existing_runs(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    command.upgrade(_cfg(url), "0006")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            c.execute(
+                text(
+                    "insert into repository (id, name, url, stack, autonomy_level, config, created_at) "
+                    "values (1, 'r', 'file:///r.git', 'java', 'supervised', '{}', '2026-12-01')"
+                )
+            )
+            c.execute(
+                text(
+                    "insert into work_item (id, repository_id, base_branch, status, created_at) "
+                    "values (1, 1, 'main', 'open', '2026-12-01')"
+                )
+            )
+            c.execute(
+                text(
+                    "insert into job (id, work_item_id, kind, request_text, entry_stage, status, created_at) "
+                    "values (1, 1, 'initial', 'x', 'plan', 'DONE', '2026-12-01')"
+                )
+            )
+            c.execute(text("insert into run (id, job_id, status, created_at) values (1, 1, 'DONE', '2026-12-01')"))
+    finally:
+        engine.dispose()
+    command.upgrade(_cfg(url), "head")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as c:
+            assert c.execute(text("select launcher from run where id = 1")).scalar() == "docker"
+    finally:
+        engine.dispose()
+    command.downgrade(_cfg(url), "0006")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as c:
+            assert "launcher" not in {col["name"] for col in inspect(c).get_columns("run")}
+    finally:
+        engine.dispose()

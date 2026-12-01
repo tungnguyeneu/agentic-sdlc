@@ -86,3 +86,33 @@ def test_dispatcher_tick_expires(session_factory: sessionmaker[Session]) -> None
     )
     dispatcher.tick()
     assert load(session_factory, rid).status == RunStatus.PARKED
+
+
+def test_router_routes_by_run_launcher(session_factory: sessionmaker[Session]) -> None:
+    from app.launcher.router import LauncherRouter
+    from tests.launcher.helpers import set_launcher
+
+    local, docker = FakeLauncher(), FakeLauncher()
+    router = LauncherRouter(session_factory, {"local": local, "docker": docker})
+    first = queue_run(session_factory)
+    second = queue_run(session_factory, "file:///second.git")
+    set_launcher(session_factory, first, "local")
+    set_launcher(session_factory, second, "docker")
+    assert router.has_capacity()
+    router.launch(first)
+    router.launch(second)
+    assert (local.launched, docker.launched) == ([first], [second])
+    docker.capacity = False
+    assert not router.has_capacity()
+
+
+def test_router_fails_a_run_whose_launcher_is_off(session_factory: sessionmaker[Session]) -> None:
+    from app.launcher.router import LauncherRouter
+    from tests.launcher.helpers import set_launcher
+
+    router = LauncherRouter(session_factory, {"local": FakeLauncher()})
+    rid = claimed_run(session_factory)
+    set_launcher(session_factory, rid, "docker")
+    router.launch(rid)
+    run = load(session_factory, rid)
+    assert run.status == RunStatus.FAILED and run.error == "launcher docker is not enabled on this control plane"

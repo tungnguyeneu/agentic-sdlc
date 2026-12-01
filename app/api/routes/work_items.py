@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Path
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, SettingsDep
-from app.api.routes.runs import to_run_out
+from app.api.routes.runs import choose_launcher, to_run_out
 from app.api.schemas import MAX_ID, FollowUpIn, JobOut, MessageIn, MessageOut, RunOut, WorkItemOut
 from app.core.mailbox_service import MailboxService, NoActiveRun
 from app.core.runs import JobQueued, NotFound, RunService
@@ -58,9 +58,14 @@ def get_work_item(work_item_id: WorkItemId, session: SessionDep) -> WorkItemOut:
 @router.post("/{work_item_id}/jobs", status_code=201)
 def create_follow_up(work_item_id: WorkItemId, body: FollowUpIn, session: SessionDep, settings: SettingsDep) -> RunOut:
     """A follow-up job: continues the work item's branch and PR. 409 while another job of the work item is queued."""
+    launcher = choose_launcher(settings, body.launcher)
     try:
         run = RunService(session).create_follow_up(
-            work_item_id, request_text=body.request_text, entry_stage=Stage(body.entry_stage), actor=settings.local_user
+            work_item_id,
+            request_text=body.request_text,
+            entry_stage=Stage(body.entry_stage),
+            actor=settings.local_user,
+            launcher=launcher,
         )
     except NotFound as exc:
         raise HTTPException(status_code=404, detail=NOT_FOUND) from exc

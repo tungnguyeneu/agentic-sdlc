@@ -107,7 +107,7 @@ def test_settings_launcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(f"SDLC_{name}", raising=False)
     s = Settings(_env_file=None)
     assert (s.launcher, s.docker_network, s.worker_cpus, s.worker_memory, s.worker_pids, s.worker_image_tag) == (
-        "docker",
+        "local",
         "host",
         2,
         "4g",
@@ -115,3 +115,16 @@ def test_settings_launcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "dev",
     )
     assert (s.control_plane_url, s.run_token_file, s.docker_bin) == ("http://127.0.0.1:8100", None, "docker")
+
+
+def test_allowed_launchers() -> None:
+    import pytest
+
+    from app.core.settings import allowed_launchers
+
+    assert allowed_launchers(Settings(_env_file=None)) == {"local", "docker"}
+    assert allowed_launchers(Settings(_env_file=None, launcher="docker", launchers="docker")) == {"docker"}
+    with pytest.raises(ValueError, match="not in SDLC_LAUNCHERS"):
+        allowed_launchers(Settings(_env_file=None, launcher="local", launchers="docker"))
+    with pytest.raises(ValueError, match="unknown launcher"):
+        allowed_launchers(Settings(_env_file=None, launchers="local,k8s"))

@@ -9,7 +9,7 @@ import { Textarea } from 'primeng/textarea';
 import { catchError, of } from 'rxjs';
 
 import { ApiService, apiError } from '../api/api.service';
-import { RepositoryOut } from '../api/models';
+import { LAUNCHERS, Launcher, RepositoryOut, RunCreate } from '../api/models';
 
 @Component({
   selector: 'sdlc-new-run',
@@ -24,6 +24,9 @@ import { RepositoryOut } from '../api/models';
       <input pInputText id="branch" name="branch" [(ngModel)]="baseBranch" />
       <label for="request">Request</label>
       <textarea pTextarea id="request" name="request" rows="8" [(ngModel)]="requestText"></textarea>
+      <label for="launcher">Worker</label>
+      <p-select inputId="launcher" name="launcher" [options]="launchers" [(ngModel)]="launcher"
+                placeholder="Server default" [showClear]="true" />
       @if (error()) {
         <p class="error">{{ error() }}</p>
       }
@@ -46,14 +49,24 @@ export class NewRun {
   repositoryId: number | null = null;
   baseBranch = 'main';
   requestText = '';
+  readonly launchers = [...LAUNCHERS];
+  launcher: Launcher | null = null;
 
   submit(): void {
     if (this.repositoryId === null) {
       return;
     }
     this.busy.set(true);
+    const body: RunCreate = {
+      repository_id: this.repositoryId,
+      base_branch: this.baseBranch,
+      request_text: this.requestText,
+    };
+    if (this.launcher !== null) {
+      body.launcher = this.launcher;
+    }
     this.api
-      .createRun({ repository_id: this.repositoryId, base_branch: this.baseBranch, request_text: this.requestText })
+      .createRun(body)
       .subscribe({
         next: (run) => void this.router.navigate(['/runs', run.id]),
         error: (e: unknown) => {

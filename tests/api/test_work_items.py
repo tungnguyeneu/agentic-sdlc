@@ -92,3 +92,23 @@ def test_control_message_without_a_run_is_409(client: TestClient, session_factor
     _finish(session_factory, run["id"])
     r = client.post(f"/api/work-items/{run['work_item_id']}/messages", json={"type": "cancel"})
     assert r.status_code == 409 and "no run" in r.json()["detail"]
+
+
+def test_follow_up_with_disabled_launcher_refused(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
+    from app.api.main import create_app
+    from app.core.settings import Settings
+    from app.db.models import Job
+
+    settings = Settings(
+        _env_file=None, database_url=sqlite_url, dispatcher_enabled=False, launcher="docker", launchers="docker"
+    )
+    with TestClient(create_app(settings, session_factory)) as client:
+        run = _run(client)
+        _finish(session_factory, run["id"])
+        wi = run["work_item_id"]
+        r = client.post(f"/api/work-items/{wi}/jobs", json={"request_text": "more", "launcher": "local"})
+        assert r.status_code == 422
+        with session_scope(session_factory) as s:
+            assert s.query(Job).count() == 1
+        ok = client.post(f"/api/work-items/{wi}/jobs", json={"request_text": "more"})
+        assert ok.status_code == 201 and ok.json()["launcher"] == "docker"

@@ -28,7 +28,9 @@ class Settings(BaseSettings):
     # The built UI (`cd web && npx ng build`); not served while it has no index.html.
     web_dir: Path | None = Path(__file__).resolve().parents[2] / "web" / "dist" / "web" / "browser"
     # Workers in containers (M8): the control plane URL they call, the launcher and the container limits.
-    launcher: Literal["docker"] = "docker"
+    launcher: Literal["local", "docker"] = "local"  # the default for runs that do not name one
+    launchers: str = "local,docker"  # the launchers runs may ask for, comma-separated
+    local_worker_cmd: str = "sdlc-worker"  # the `local` launcher's worker command (split like a shell would)
     control_plane_url: str = "http://127.0.0.1:8100"
     run_token_file: Path | None = None  # in the container: the run-scoped token for the internal API
     docker_bin: str = "docker"
@@ -67,6 +69,20 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
+
+
+LAUNCHERS = frozenset({"local", "docker"})
+
+
+def allowed_launchers(settings: Settings) -> frozenset[str]:
+    """The launchers runs may ask for (`SDLC_LAUNCHERS`); the default `SDLC_LAUNCHER` must be one of them."""
+    names = frozenset(name.strip() for name in settings.launchers.split(",") if name.strip())
+    unknown = names - LAUNCHERS
+    if unknown:
+        raise ValueError(f"unknown launcher(s) in SDLC_LAUNCHERS: {', '.join(sorted(unknown))}")
+    if settings.launcher not in names:
+        raise ValueError(f"SDLC_LAUNCHER={settings.launcher} is not in SDLC_LAUNCHERS={settings.launchers}")
+    return names
 
 
 @lru_cache

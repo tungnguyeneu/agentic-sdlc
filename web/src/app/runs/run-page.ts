@@ -43,6 +43,7 @@ export const MAX_LOG_LINES = 5000;
         <div class="meta">
           <span>{{ r.repository_name }}</span>
           <span>branch <code>{{ r.run_branch }}</code></span>
+          <span class="launcher">worker: {{ r.launcher }}</span>
           <a class="work-item-link" [routerLink]="['/work-items', r.work_item_id]">
             work item {{ r.work_item_id }} ({{ r.job_kind }} job)
           </a>

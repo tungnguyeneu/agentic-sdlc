@@ -26,6 +26,7 @@ function run(status: RunStatus, id = 5): RunOut {
     run_branch: 'agent/wi-3',
     repository_name: 'sample',
     job_kind: 'initial',
+    launcher: 'docker',
   };
 }
 
@@ -55,6 +56,16 @@ describe('FollowUpForm', () => {
       entry_stage: 'implement',
     });
     expect(navigate).toHaveBeenCalledWith(['/runs', 8]);
+  });
+
+  it('sends the launcher only when one is chosen', async () => {
+    const { fixture, api } = await render('DONE');
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    fixture.componentInstance.requestText.set('more');
+    fixture.componentInstance.launcher.set('local');
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('button.follow-up') as HTMLButtonElement).click();
+    expect(api.createFollowUp).toHaveBeenCalledWith(3, { request_text: 'more', entry_stage: 'plan', launcher: 'local' });
   });
 
   it('shows a 409 detail', async () => {

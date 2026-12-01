@@ -125,7 +125,9 @@ class RunService:
             raise InvalidTransition(current, RunStatus.CANCELLED)
         return self.transition(run_id, RunStatus.CANCELLED, actor=actor, error=f"cancelled by {actor}")
 
-    def create_run(self, *, repository_id: int, base_branch: str, request_text: str, actor: str) -> Run:
+    def create_run(
+        self, *, repository_id: int, base_branch: str, request_text: str, actor: str, launcher: str = "docker"
+    ) -> Run:
         repo = self.session.get(Repository, repository_id)
         if repo is None:
             raise NotFound(f"repository {repository_id}")
@@ -139,7 +141,7 @@ class RunService:
             status=RunStatus.QUEUED,
             created_at=now,
         )
-        run = Run(job=job, status=RunStatus.QUEUED, created_at=now)
+        run = Run(job=job, status=RunStatus.QUEUED, created_at=now, launcher=launcher)
         self.session.add_all([work_item, job, run])
         self.session.flush()
         work_item.branch = run_branch_name(work_item.id)
@@ -147,7 +149,13 @@ class RunService:
         return run
 
     def create_follow_up(
-        self, work_item_id: int, *, request_text: str, entry_stage: Stage = Stage.PLAN, actor: str
+        self,
+        work_item_id: int,
+        *,
+        request_text: str,
+        entry_stage: Stage = Stage.PLAN,
+        actor: str,
+        launcher: str = "docker",
     ) -> Run:
         """A follow-up job on an existing work item: a QUEUED run that continues the work item's branch and PR."""
         if entry_stage not in FOLLOW_UP_ENTRY:
@@ -169,7 +177,7 @@ class RunService:
             status=RunStatus.QUEUED,
             created_at=now,
         )
-        run = Run(job=job, status=RunStatus.QUEUED, created_at=now)
+        run = Run(job=job, status=RunStatus.QUEUED, created_at=now, launcher=launcher)
         self.session.add_all([job, run])
         self.session.flush()
         self._audit(actor, "job.created", f"run:{run.id}", {"work_item_id": work_item_id, "job_id": job.id})
