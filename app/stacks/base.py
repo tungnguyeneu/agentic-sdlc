@@ -30,6 +30,11 @@ class StackPack(Protocol):
     def name(self) -> str: ...
 
     @property
+    def image_name(self) -> str:
+        """The worker image for this stack (`DockerLauncher` adds the tag)."""
+        ...
+
+    @property
     def ignorable(self) -> tuple[str, ...]: ...
 
     @property

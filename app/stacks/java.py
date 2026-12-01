@@ -75,6 +75,10 @@ class JavaPack:
         return "java"
 
     @property
+    def image_name(self) -> str:
+        return "agentic-sdlc-worker-java"
+
+    @property
     def ignorable(self) -> tuple[str, ...]:
         return ("build/**", ".gradle/**", "target/**")
 

@@ -91,3 +91,27 @@ def test_settings_git_files_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SDLC_APPROVAL_EXPIRY_H", "0")
     with pytest.raises(ValueError):
         Settings(_env_file=None)
+
+
+def test_settings_launcher_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "LAUNCHER",
+        "DOCKER_NETWORK",
+        "WORKER_CPUS",
+        "WORKER_MEMORY",
+        "WORKER_PIDS",
+        "WORKER_IMAGE_TAG",
+        "CONTROL_PLANE_URL",
+        "RUN_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(f"SDLC_{name}", raising=False)
+    s = Settings(_env_file=None)
+    assert (s.launcher, s.docker_network, s.worker_cpus, s.worker_memory, s.worker_pids, s.worker_image_tag) == (
+        "inprocess",
+        "host",
+        2,
+        "4g",
+        1024,
+        "dev",
+    )
+    assert (s.control_plane_url, s.run_token_file, s.docker_bin) == ("http://127.0.0.1:8100", None, "docker")

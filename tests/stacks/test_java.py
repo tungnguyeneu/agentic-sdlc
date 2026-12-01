@@ -194,3 +194,9 @@ def test_sonar_scan_suppression_patterns(tmp_path: Path) -> None:
     assert hit("build.gradle.kts", 'id("org.sonarqube")')
     assert hit("pom.xml", "<sonar.skip>true</sonar.skip>")
     assert not hit("build.gradle", "implementation 'org.example:lib:1.0'")
+
+
+def test_java_pack_image_name() -> None:
+    from app.stacks.java import JavaPack
+
+    assert JavaPack().image_name == "agentic-sdlc-worker-java"

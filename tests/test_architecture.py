@@ -35,3 +35,8 @@ def test_worker_does_not_import_db_code() -> None:
         if any(name == f or name.startswith(f + ".") for f in FORBIDDEN)
     }
     assert not bad
+
+
+def test_worker_container_modules_are_scanned() -> None:
+    files = {p.name for d in WORKER_SIDE for p in d.rglob("*.py")}
+    assert {"container.py", "wiring.py", "http_client.py", "wire.py"} <= files

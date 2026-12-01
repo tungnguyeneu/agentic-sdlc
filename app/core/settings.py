@@ -27,6 +27,16 @@ class Settings(BaseSettings):
     approval_expiry_h: float = Field(24, gt=0)  # a pending human request parks the run after this many hours
     # The built UI (`cd web && npx ng build`); not served while it has no index.html.
     web_dir: Path | None = Path(__file__).resolve().parents[2] / "web" / "dist" / "web" / "browser"
+    # Workers in containers (M8): the control plane URL they call, the launcher and the container limits.
+    launcher: Literal["inprocess", "docker"] = "inprocess"
+    control_plane_url: str = "http://127.0.0.1:8100"
+    run_token_file: Path | None = None  # in the container: the run-scoped token for the internal API
+    docker_bin: str = "docker"
+    docker_network: str = "host"  # V1 dev: workers reach 127.0.0.1 (control plane, Gitea, Sonar); see §12.3
+    worker_cpus: float = Field(2, gt=0)
+    worker_memory: str = "4g"
+    worker_pids: int = Field(1024, ge=64)
+    worker_image_tag: str = "dev"
     java_home: Path | None = None  # JDK for gate commands; None: the JDK on PATH
     build_timeout_s: float = 1800
     llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset
@@ -51,6 +61,7 @@ class Settings(BaseSettings):
         "git_token_file",
         "git_api_token_file",
         "web_dir",
+        "run_token_file",
         mode="before",
     )
     @classmethod
