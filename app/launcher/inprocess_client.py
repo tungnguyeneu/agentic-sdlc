@@ -20,7 +20,7 @@ from app.core.mailbox import MailMessage, MessageType
 from app.core.mailbox_service import MailboxService
 from app.core.queue import WorkItemBusy, claim_run
 from app.core.runs import RunService
-from app.core.states import InvalidTransition, RunStatus, Stage
+from app.core.states import TERMINAL, InvalidTransition, RunStatus, Stage
 from app.core.validation import run_branch_name
 from app.db.models import Artifact, Job, LogLine, Run
 from app.db.session import session_scope
@@ -67,6 +67,13 @@ def compose_pr_body(sections: list[tuple[int, str, str]], limit: int = MAX_PR_BO
             kept.append(part[:room] + _CUT)
         break
     return JOB_SEPARATOR.join(reversed(kept))
+
+
+def _check_live(s: Session, run_id: int) -> None:
+    """Like the internal API's token check: a worker whose run has ended (swept INTERRUPTED, cancelled) stops."""
+    status = RunStatus(RunService(s).get_run(run_id).status)
+    if status in TERMINAL:
+        raise RunEnded(status, f"run {run_id} has ended: {status.value}")
 
 
 class InProcessControlPlaneClient:
@@ -141,6 +148,7 @@ class InProcessControlPlaneClient:
 
     def heartbeat(self, run_id: int) -> None:
         with session_scope(self._factory) as s:
+            _check_live(s, run_id)
             RunService(s).heartbeat(run_id)
 
     def put_artifact(self, run_id: int, name: str, content: bytes) -> int:
@@ -225,6 +233,7 @@ class InProcessControlPlaneClient:
         deadline = time.monotonic() + wait_s
         while True:
             with session_scope(self._factory) as s:
+                _check_live(s, run_id)
                 delivered = [MailboxService.to_mail(m) for m in MailboxService(s).deliver(run_id, types)]
             remaining = deadline - time.monotonic()
             if delivered or remaining <= 0:

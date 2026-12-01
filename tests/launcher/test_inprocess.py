@@ -353,6 +353,29 @@ def test_messages_wait_ends_when_stopping(session_factory: sessionmaker[Session]
         client.messages(rid, types=frozenset({MessageType.RESUME}), wait_s=10)
 
 
+def test_paused_worker_notices_its_run_ended(session_factory: sessionmaker[Session]) -> None:
+    """The stale sweep (or a restart) moved a paused run to INTERRUPTED: the waiting worker ends instead of
+    polling forever and holding a launcher slot."""
+    from app.core.mailbox import MessageType
+    from app.worker.human import RunEnded
+
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client.set_paused(rid, True)
+
+    def sweep() -> None:
+        with session_scope(session_factory) as s:
+            RunService(s).transition(rid, RunStatus.INTERRUPTED, actor="system")
+
+    threading.Timer(0.3, sweep).start()
+    with pytest.raises(RunEnded) as waited:
+        client.messages(rid, types=frozenset(MessageType), wait_s=10)
+    assert waited.value.status is RunStatus.INTERRUPTED
+    with pytest.raises(RunEnded) as beat:
+        client.heartbeat(rid)
+    assert beat.value.status is RunStatus.INTERRUPTED
+
+
 def test_set_paused(session_factory: sessionmaker[Session]) -> None:
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
