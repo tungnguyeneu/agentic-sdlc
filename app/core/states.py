@@ -81,7 +81,7 @@ TRANSITIONS: Mapping[RunStatus, frozenset[RunStatus]] = {
     _S.AWAITING_APPROVAL: frozenset({_S.RUNNING, _S.PARKED, _S.CANCELLED, _S.INTERRUPTED}),
     _S.AWAITING_INPUT: frozenset({_S.RUNNING, _S.PARKED, _S.CANCELLED, _S.INTERRUPTED}),
     _S.ESCALATED: frozenset({_S.RUNNING, _S.PARKED, _S.FAILED, _S.CANCELLED, _S.INTERRUPTED}),
-    _S.PAUSED: frozenset({_S.RUNNING, _S.CANCELLED, _S.INTERRUPTED}),
+    _S.PAUSED: frozenset({_S.RUNNING, _S.FAILED, _S.CANCELLED, _S.INTERRUPTED}),
     _S.PARKED: frozenset({_S.CANCELLED}),
     _S.PR_OPEN: frozenset({_S.DONE}),
 }

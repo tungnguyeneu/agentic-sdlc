@@ -62,3 +62,7 @@ def test_utcnow_is_aware() -> None:
 
 def test_escalated_can_park() -> None:
     check_transition(RunStatus.ESCALATED, RunStatus.PARKED)
+
+
+def test_paused_can_fail() -> None:
+    check_transition(RunStatus.PAUSED, RunStatus.FAILED)

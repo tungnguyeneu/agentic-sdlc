@@ -56,6 +56,24 @@ def test_launcher_marks_crashed_worker_failed(session_factory: sessionmaker[Sess
     assert run.error == "RuntimeError: kaboom"
 
 
+def test_launcher_fails_a_worker_that_crashed_while_paused(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    def pause_then_crash(run_id: int, client: ControlPlaneClient) -> RunStatus:
+        client.set_paused(run_id, True)
+        raise RuntimeError("kaboom while paused")
+
+    rid = claimed_run(session_factory)
+    launcher = InProcessLauncher(
+        session_factory, max_parallel=1, worker_fn=pause_then_crash, artifact_dir=tmp_path / "artifacts"
+    )
+    launcher.launch(rid)
+    launcher.shutdown(wait=True)
+    run = load(session_factory, rid)
+    assert run.status == RunStatus.FAILED
+    assert run.error == "RuntimeError: kaboom while paused"
+
+
 def test_launcher_capacity(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     release = threading.Event()
 
