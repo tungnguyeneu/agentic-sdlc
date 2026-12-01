@@ -1,6 +1,6 @@
 """The JSON wire format between the worker and the control plane's internal API (M8 design decision 2).
 
-Pure: shared by `HttpControlPlaneClient` (worker) and `app/api/routes/internal.py` (control plane).
+Pure: shared by `HttpControlPlaneClient` (worker) and `sdlc_control_plane/api/routes/internal.py` (control plane).
 """
 
 from dataclasses import asdict

@@ -2,14 +2,14 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import ApprovalRequest
-from app.db.session import session_scope
 from sdlc_contract.client import ControlPlaneClient
 from sdlc_contract.states import RunStatus
+from sdlc_control_plane.db.models import ApprovalRequest
+from sdlc_control_plane.db.session import session_scope
 from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.wiring import build_worker
+from tests.control_plane.launcher.helpers import load, queue_run, remote_url
 from tests.integration.harness import dummy_worker, run_over_http
-from tests.launcher.helpers import load, queue_run, remote_url
 from tests.worker_core.workspace.gitrepo import SAMPLE_FILES, make_remote
 
 
@@ -42,8 +42,8 @@ def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], 
     who aborts it."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from app.core.approvals import ApprovalService
     from sdlc_contract.human import Decision, HumanDecision, RequestStatus
+    from sdlc_control_plane.core.approvals import ApprovalService
 
     rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES), autonomy="autonomous")
     worker = build_worker(WorkerSettings(work_dir=tmp_path / "work"))
@@ -68,8 +68,8 @@ def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], 
 def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: float = 30) -> "ApprovalRequest":
     import time
 
-    from app.core.approvals import ApprovalService
     from sdlc_contract.human import RequestStatus
+    from sdlc_control_plane.core.approvals import ApprovalService
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:

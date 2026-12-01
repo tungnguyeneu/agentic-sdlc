@@ -5,18 +5,7 @@ description = "Agent-driven build pipeline: issue or spec to reviewed pull reque
 readme = "CLAUDE.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi",
-    "uvicorn",
-    "pydantic",
-    "pydantic-settings",
-    "sqlalchemy",
-    "alembic",
-    "psycopg[binary]",
-    "httpx",
-    "defusedxml>=0.7.1",
-    "openhands-sdk==1.65.0",
-    "openhands-tools==1.65.0",
-    "pyyaml>=6.0.4",
+    "sdlc-control-plane",
     "sdlc-contract",
     "sdlc-worker",
     "sdlc-worker-java",
@@ -40,6 +29,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 sdlc-contract = { workspace = true }
+sdlc-control-plane = { workspace = true }
 sdlc-worker = { workspace = true }
 sdlc-worker-java = { workspace = true }
 
@@ -52,12 +42,12 @@ extend-exclude = ["docs"]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "tests", "sdlc_contract", "sdlc_control_plane", "sdlc_worker", "sdlc_worker_java"]
+known-first-party = ["tests", "sdlc_contract", "sdlc_control_plane", "sdlc_worker", "sdlc_worker_java"]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app", "packages/contract/src", "packages/worker-core/src", "packages/worker-java/src"]
+files = ["packages/contract/src", "packages/control-plane/src", "packages/worker-core/src", "packages/worker-java/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "packages"]

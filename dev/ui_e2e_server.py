@@ -15,10 +15,10 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI  # noqa: E402
 
-from app.api.main import create_app  # noqa: E402
-from app.core.settings import Settings  # noqa: E402
-from app.db.base import Base  # noqa: E402
-from app.db.session import make_engine, make_session_factory  # noqa: E402
+from sdlc_control_plane.api.main import create_app  # noqa: E402
+from sdlc_control_plane.core.settings import Settings  # noqa: E402
+from sdlc_control_plane.db.base import Base  # noqa: E402
+from sdlc_control_plane.db.session import make_engine, make_session_factory  # noqa: E402
 
 DEFAULT_WORK_DIR = ROOT / "web" / "e2e" / ".work"
 DEFAULT_WEB_DIR = ROOT / "web" / "dist" / "web" / "browser"
@@ -26,7 +26,7 @@ DEFAULT_WEB_DIR = ROOT / "web" / "dist" / "web" / "browser"
 
 def build(work_dir: Path, *, web_dir: Path = DEFAULT_WEB_DIR) -> tuple[FastAPI, str, Settings]:
     """A fresh work dir, database and remote; returns the app, the remote URL and the settings."""
-    from tests.launcher.helpers import remote_url
+    from tests.control_plane.launcher.helpers import remote_url
 
     shutil.rmtree(work_dir, ignore_errors=True)
     work_dir.mkdir(parents=True)

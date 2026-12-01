@@ -1,4 +1,4 @@
-// The repository config (architecture §13; app/core/repo_config.py) as form fields. Defaults mirror the server's.
+// The repository config (architecture §13; sdlc_contract/repo_config.py) as form fields. Defaults mirror the server's.
 
 export const RETRY_CAP_KEYS = [
   'plan',

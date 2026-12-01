@@ -1,0 +1,25 @@
+[project]
+name = "sdlc-control-plane"
+version = "0.1.0"
+description = "The agentic-sdlc control plane: API, database, run services, launchers and the Git host client."
+requires-python = ">=3.12"
+dependencies = [
+    "sdlc-contract",
+    "fastapi",
+    "uvicorn",
+    "pydantic-settings",
+    "sqlalchemy",
+    "alembic",
+    "psycopg[binary]",
+    "httpx",
+]
+
+[project.scripts]
+sdlc-control-plane = "sdlc_control_plane.serve:main"
+
+[tool.uv.sources]
+sdlc-contract = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"

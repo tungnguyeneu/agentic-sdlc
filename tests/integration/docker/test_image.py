@@ -36,7 +36,7 @@ def test_image_has_no_secrets_or_docker(worker_image: str) -> None:
 def test_binaries_run_from_tmp_with_the_launcher_options(worker_image: str) -> None:
     import subprocess
 
-    from app.launcher.docker import TMPFS
+    from sdlc_control_plane.launcher.docker import TMPFS
 
     probe = subprocess.run(
         [

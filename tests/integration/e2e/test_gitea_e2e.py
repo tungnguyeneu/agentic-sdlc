@@ -17,10 +17,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.main import create_app
-from app.core.settings import Settings
 from sdlc_contract.secrets import read_secret_file
 from sdlc_contract.states import RunStatus
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.settings import Settings
 from sdlc_worker.human import HumanLoop
 from sdlc_worker.pipeline import run_worker
 from sdlc_worker.wiring import publisher

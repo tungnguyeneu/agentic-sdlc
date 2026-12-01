@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.settings import Settings
 from sdlc_contract.client import StageReport
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_control_plane.core.settings import Settings
 from sdlc_worker.gating import make_gate_runner
 from sdlc_worker.pipeline import StageContext, run_worker
 from sdlc_worker.stacks.registry import get_pack

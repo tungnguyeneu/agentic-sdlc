@@ -7,13 +7,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 import sdlc_worker.cli as container
-from app.api.main import create_app
-from app.core.queue import claim_run
-from app.core.runs import RunService
-from app.core.settings import Settings
-from app.db.session import session_scope
 from sdlc_contract.states import RunStatus
-from tests.launcher.helpers import load, queue_run, remote_url
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.queue import claim_run
+from sdlc_control_plane.core.runs import RunService
+from sdlc_control_plane.core.settings import Settings
+from sdlc_control_plane.db.session import session_scope
+from tests.control_plane.launcher.helpers import load, queue_run, remote_url
 
 
 def _setup(

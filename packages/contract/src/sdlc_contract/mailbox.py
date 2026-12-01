@@ -1,6 +1,6 @@
 """Work item mailbox types (architecture §7): pure, shared by the control plane and the worker.
 
-The service that stores messages is app/core/mailbox_service.py (control plane only).
+The service that stores messages is sdlc_control_plane/core/mailbox_service.py (control plane only).
 """
 
 from dataclasses import dataclass

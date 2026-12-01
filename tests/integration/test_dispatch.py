@@ -8,13 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.core.settings import Settings
-from app.db.models import AuditEvent
-from app.db.session import make_engine, make_session_factory, session_scope
+from sdlc_control_plane.core.settings import Settings
+from sdlc_control_plane.db.models import AuditEvent
+from sdlc_control_plane.db.session import make_engine, make_session_factory, session_scope
 from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.wiring import build_worker
+from tests.control_plane.launcher.helpers import remote_url
 from tests.integration.harness import app_with_threads
-from tests.launcher.helpers import remote_url
 from tests.worker_core.workspace.gitrepo import run_git
 
 TERMINAL = ("DONE", "FAILED", "CANCELLED", "INTERRUPTED", "PARKED", "ESCALATED")

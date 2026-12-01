@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.settings import Settings
 from sdlc_contract.plan import PlanDoc
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_control_plane.core.settings import Settings
 from sdlc_worker.gates.plan import PLAN_PATH
 from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.wiring import build_worker

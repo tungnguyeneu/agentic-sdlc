@@ -14,10 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.main import create_app
-from app.core.settings import Settings
 from sdlc_contract.client import StageReport
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.settings import Settings
 from sdlc_worker.human import HumanLoop
 from sdlc_worker.pipeline import StageContext, run_worker
 from sdlc_worker.wiring import publisher

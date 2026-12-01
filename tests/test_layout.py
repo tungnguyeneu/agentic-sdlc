@@ -3,11 +3,11 @@ import importlib
 import pytest
 
 MODULES = [
-    "app.api",
-    "app.core",
-    "app.scm",
-    "app.launcher",
-    "app.db",
+    "sdlc_control_plane.api",
+    "sdlc_control_plane.core",
+    "sdlc_control_plane.scm",
+    "sdlc_control_plane.launcher",
+    "sdlc_control_plane.db",
     "sdlc_contract",
     "sdlc_worker",
     "sdlc_worker.agents",

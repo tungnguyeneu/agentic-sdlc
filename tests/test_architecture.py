@@ -2,18 +2,18 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "app"
+APP = ROOT / "packages" / "control-plane" / "src"
 WORKER_SIDE = (ROOT / "packages" / "worker-core" / "src", ROOT / "packages" / "worker-java" / "src")
 FORBIDDEN = (
     "sqlalchemy",
-    "app.db",
-    "app.core.runs",
-    "app.core.queue",
-    "app.core.approvals",
-    "app.core.mailbox_service",
-    "app.launcher",
-    "app.api",
-    "app.scm",
+    "sdlc_control_plane.db",
+    "sdlc_control_plane.core.runs",
+    "sdlc_control_plane.core.queue",
+    "sdlc_control_plane.core.approvals",
+    "sdlc_control_plane.core.mailbox_service",
+    "sdlc_control_plane.launcher",
+    "sdlc_control_plane.api",
+    "sdlc_control_plane.scm",
 )
 
 
@@ -62,3 +62,7 @@ def test_control_plane_imports_no_worker_code() -> None:
 def test_worker_imports_no_control_plane_code() -> None:
     files = [p for d in WORKER_SIDE for p in d.rglob("*.py")]
     assert not _bad(files, ("app", "sdlc_control_plane", "sqlalchemy"))
+
+
+def test_no_app_package_left() -> None:
+    assert not (ROOT / "app").exists()

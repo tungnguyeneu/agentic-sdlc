@@ -14,14 +14,14 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.main import create_app
-from app.core.queue import claim_run
-from app.core.runs import RunService
-from app.core.settings import Settings
-from app.db.session import session_scope
-from app.launcher.common import fail_if_not_terminal
 from sdlc_contract.client import ControlPlaneClient
 from sdlc_contract.states import RunStatus
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.queue import claim_run
+from sdlc_control_plane.core.runs import RunService
+from sdlc_control_plane.core.settings import Settings
+from sdlc_control_plane.db.session import session_scope
+from sdlc_control_plane.launcher.common import fail_if_not_terminal
 from sdlc_worker.http_client import HttpControlPlaneClient
 from sdlc_worker.pipeline import run_worker
 from sdlc_worker.settings import WorkerSettings

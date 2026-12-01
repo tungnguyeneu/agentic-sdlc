@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from app.core.settings import Settings
 from sdlc_contract.states import RunStatus, Stage
+from sdlc_control_plane.core.settings import Settings
 from tests.integration.e2e.test_java_gates import FAST_CAPS, SERVICE, _edit, _feedback, _java_home, _reports, _run
 
 pytestmark = [pytest.mark.java, pytest.mark.sonar]

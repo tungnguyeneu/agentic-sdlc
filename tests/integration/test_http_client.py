@@ -10,20 +10,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.main import create_app
-from app.core.approvals import ApprovalService
-from app.core.runs import RunService
-from app.core.settings import Settings
-from app.db.models import LogLine
-from app.db.session import session_scope
 from sdlc_contract.errors import RunEnded
 from sdlc_contract.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
 from sdlc_contract.states import TERMINAL, RunStatus, Stage
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.approvals import ApprovalService
+from sdlc_control_plane.core.runs import RunService
+from sdlc_control_plane.core.settings import Settings
+from sdlc_control_plane.db.models import LogLine
+from sdlc_control_plane.db.session import session_scope
 from sdlc_worker.http_client import ControlPlaneError, HttpControlPlaneClient, redact
 from sdlc_worker.human import HumanLoop
 from sdlc_worker.pipeline import run_worker
 from sdlc_worker.workspaces import local_workspace_factory
-from tests.launcher.helpers import claimed_run, remote_url
+from tests.control_plane.launcher.helpers import claimed_run, remote_url
 
 SECRET = "s3cr3t-value-123"
 
@@ -50,8 +50,8 @@ def _client(
 
 
 def test_pipeline_over_http(sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    from app.core.queue import claim_run
-    from tests.launcher.helpers import queue_run
+    from sdlc_control_plane.core.queue import claim_run
+    from tests.control_plane.launcher.helpers import queue_run
 
     rid = queue_run(session_factory, remote_url(tmp_path))
     with session_scope(session_factory) as s:
@@ -231,8 +231,8 @@ def test_log_buffer_is_thread_safe(tmp_path: Path) -> None:
 def test_http_mailbox_and_pause_round_trip(
     sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> None:
-    from app.core.mailbox_service import MailboxService
     from sdlc_contract.mailbox import MessageType
+    from sdlc_control_plane.core.mailbox_service import MailboxService
 
     rid = claimed_run(session_factory)
     api = _app(sqlite_url, session_factory, tmp_path)

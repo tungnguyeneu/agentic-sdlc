@@ -17,7 +17,7 @@ from sdlc_worker.pipeline import StageContext, run_worker
 from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.workspaces import local_workspace_factory
 from sdlc_worker_java.pack import JavaPack
-from tests.launcher.helpers import remote_url
+from tests.control_plane.launcher.helpers import remote_url
 from tests.worker_core.gates.test_plan_gate import VALID
 from tests.worker_core.worker.fakes import RecordingClient
 from tests.worker_core.worker.test_agent_stages import FakeRedGate

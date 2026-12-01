@@ -19,13 +19,13 @@ import pytest
 import uvicorn
 from sqlalchemy import select
 
-from app.api.main import create_app
-from app.core.settings import Settings
-from app.db.base import Base
-from app.db.models import LogLine
-from app.db.session import make_engine, make_session_factory, session_scope
-from app.launcher.docker import DockerLauncher, container_name, repo_key
 from sdlc_contract.secrets import read_secret_file
+from sdlc_control_plane.api.main import create_app
+from sdlc_control_plane.core.settings import Settings
+from sdlc_control_plane.db.base import Base
+from sdlc_control_plane.db.models import LogLine
+from sdlc_control_plane.db.session import make_engine, make_session_factory, session_scope
+from sdlc_control_plane.launcher.docker import DockerLauncher, container_name, repo_key
 from tests.integration.docker.conftest import TEST_TAG
 
 pytestmark = [pytest.mark.docker, pytest.mark.gitea]

@@ -1,4 +1,4 @@
-// Mirrors app/api/schemas.py and app/core/human.py. Keep in sync with the public API.
+// Mirrors sdlc_control_plane/api/schemas.py and sdlc_contract/human.py. Keep in sync with the public API.
 
 export const PIPELINE = ['plan', 'tests', 'implement', 'build', 'style', 'coverage', 'review', 'sonar', 'pr'] as const;
 export type Stage = (typeof PIPELINE)[number];

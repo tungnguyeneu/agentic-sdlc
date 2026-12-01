@@ -1,7 +1,7 @@
 """Human requests and decisions (architecture §6, §11): shared by the control plane and the worker.
 
 Pure definitions: no database access. The control plane stores requests in `approval_request`
-(`app/core/approvals.py`); the worker reaches them only through `ControlPlaneClient`.
+(`sdlc_control_plane/core/approvals.py`); the worker reaches them only through `ControlPlaneClient`.
 """
 
 from collections.abc import Mapping

@@ -17,7 +17,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.session import make_engine, make_session_factory
+from sdlc_control_plane.db.session import make_engine, make_session_factory
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

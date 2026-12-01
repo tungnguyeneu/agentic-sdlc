@@ -178,8 +178,8 @@ def test_heartbeat_continues_during_long_stage(factory: Any) -> None:
 
 
 def test_gate_runner_skips_sonar_without_url(tmp_path: Path) -> None:
-    from app.core.settings import Settings
     from sdlc_contract.states import Stage
+    from sdlc_control_plane.core.settings import Settings
     from sdlc_worker.gating import make_gate_runner
     from sdlc_worker_java.pack import JavaPack
     from tests.worker_core.worker.test_agent_stages import _ctx
