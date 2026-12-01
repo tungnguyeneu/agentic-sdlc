@@ -94,7 +94,7 @@ def test_instruction_before_implement_goes_to_next_stage(tmp_path: Path) -> None
     assert status is RunStatus.DONE
     (tests_ctx,) = recorder.ran(Stage.TESTS)
     assert tests_ctx.feedback is not None and "test the edge" in tests_ctx.feedback
-    assert client.settled == [(3, True, "re-entered tests")]
+    assert client.settled == [(3, True, "given to the tests stage")]
     assert _started(client).count(Stage.PLAN) == 1
 
 
@@ -277,7 +277,7 @@ def test_messages_while_paused(tmp_path: Path) -> None:
     assert client.settled == [
         (1, True, "paused"),
         (2, False, "the run is already paused"),
-        (3, True, "re-entered tests"),
+        (3, True, "given to the tests stage"),
         (4, True, "resumed"),
     ]
     (tests_ctx,) = recorder.ran(Stage.TESTS)

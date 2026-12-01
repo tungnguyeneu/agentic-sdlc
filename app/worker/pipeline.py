@@ -504,8 +504,9 @@ class _RunLoop:
         if message.type is MessageType.INFO:
             self.unshown.append(message)
         elif message.type is MessageType.INSTRUCTION:
-            target = self._instruction(message)
-            self.client.settle_message(run_id, message.id, applied=True, note=f"re-entered {target}")
+            target, back = self._instruction(message)
+            note = f"re-entered {target}" if back else f"given to the {target} stage"
+            self.client.settle_message(run_id, message.id, applied=True, note=note)
         elif message.type is MessageType.PAUSE:
             if self.paused:
                 self.client.settle_message(run_id, message.id, applied=False, note="the run is already paused")
@@ -521,8 +522,9 @@ class _RunLoop:
                 self.paused = False
                 self.client.settle_message(run_id, message.id, applied=True, note="resumed")
 
-    def _instruction(self, message: MailMessage) -> Stage:
-        """A change request from the mailbox: back to Implement once it has passed, else to the next stage."""
+    def _instruction(self, message: MailMessage) -> tuple[Stage, bool]:
+        """A change request from the mailbox: back to Implement once it has passed, else to the next stage.
+        Returns the stage that gets it and whether the run went back to it."""
         text = f"## Instruction from a human\n\nFrom {message.sender}:\n\n{message.body.strip()}\n"
         back = Stage.IMPLEMENT in self.stage_checkpoints or not self.queue
         target = Stage.IMPLEMENT if back else self.queue[0]
@@ -531,8 +533,9 @@ class _RunLoop:
         self.notes.append(message.body)
         if back:
             self._reenter(Stage.IMPLEMENT)
-        self.client.log(self.run_id, None, "info", f"instruction from {message.sender}: re-entering {target}")
-        return target
+        action = "re-entering" if back else "for the next stage,"
+        self.client.log(self.run_id, None, "info", f"instruction from {message.sender}: {action} {target}")
+        return target, back
 
     def _run_stage(self, stage: Stage, ctx: StageContext) -> tuple[StageReport, GateResult | None, StageOutcome | None]:
         gate_result: GateResult | None = None
