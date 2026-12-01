@@ -12,8 +12,8 @@ repos:
         language: system
         types: [python]
       - id: mypy
-        name: mypy app
-        entry: uv run mypy app
+        name: mypy (all packages)
+        entry: uv run mypy
         language: system
         pass_filenames: false
         types: [python]

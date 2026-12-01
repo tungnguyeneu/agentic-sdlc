@@ -23,8 +23,12 @@ Read before any work:
 - V1 runs in a dev VM with Docker, single user, **no login**. Keep the control plane bound to localhost or the
   VM's private network. The internal worker API still uses run-scoped tokens.
 - Git host: Gitea (self-hosted, in Docker Compose for dev) through `ScmClient`; other hosts are later adapters.
-- Worker runs in a Docker image per stack pack (V1: `worker-java` target, Temurin JDK base, on a shared base
-  layer). Control plane may run on the host.
+- Layout: a uv workspace — `packages/contract` (`sdlc_contract`), `packages/control-plane` (`sdlc_control_plane`),
+  `packages/worker-core` (`sdlc_worker`), `packages/worker-java` (`sdlc_worker_java`, found through the
+  `agentic_sdlc.stacks` entry point). Tests in `tests/<package>/` and `tests/integration/`. Agent prompts are files:
+  `prompts/common/<step>/` and the stack pack's `prompts/<step>/`.
+- Worker runs as a local subprocess (dev) or in a Docker image per stack pack (V1: `worker-java` target, Temurin
+  JDK). Control plane may run on the host.
 - **V1 is a proof of concept without a sandbox** (architecture §12.1): use it only on the sample repository and
   non-sensitive repositories. The runner/sandbox design (§12.4) comes after the PoC; do not build it in V1.
 
@@ -45,11 +49,15 @@ Keep this list in sync with what exists.
 - `SDLC_GITEA_TESTS=1 uv run pytest -m gitea` — human loop end to end against the dev Gitea: approvals through the
   API, push and a real PR; a follow-up job and mailbox messages on the same PR (needs `SDLC_GIT_TOKEN_FILE` and
   `SDLC_GIT_API_TOKEN_FILE`)
-- `uv run ruff check . && uv run ruff format --check . && uv run mypy app` — lint, format and types
+- `uv run ruff check . && uv run ruff format --check . && uv run mypy` — lint, format and types (all packages)
 - `uv run pre-commit run --all-files` — all hooks (install once with `uv run pre-commit install`)
 - `uv run alembic upgrade head` — migrations
-- `uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload` — control plane (never `0.0.0.0`)
-- `uv run python -m app.worker.main --run-id <id>` — run one queued run in-process (dev)
+- `uv run sdlc-control-plane` — control plane on `127.0.0.1:8100` (or `uv run uvicorn sdlc_control_plane.api.main:app
+  --host 127.0.0.1 --port 8100 --reload`; never `0.0.0.0`). Runs use the `local` launcher by default: one
+  `sdlc-worker` subprocess per run (`SDLC_LAUNCHER`, `SDLC_LAUNCHERS`, `launcher` per run)
+- `uv run sdlc-worker --run-id <id> --control-plane <url> --token-file <file>` — the worker (what launchers start)
+- `uv run python dev/contract_files.py --write` — regenerate `packages/contract/openapi.json` and `schemas/*.json`
+  after changing the internal API or a contract type (a test fails until they match)
 - `curl -X POST localhost:8100/api/work-items/1/messages -H 'content-type: application/json' -d '{"type":"info","body":"x"}'`
   — mailbox message (`info|instruction|pause|resume|cancel`); `POST /api/work-items/1/jobs` with `{"request_text":"x"}`
   queues a follow-up job (docs/dev-setup.md §5)
@@ -65,15 +73,16 @@ Keep this list in sync with what exists.
 - `cd web && npx playwright install chromium && npm run e2e` — the M6 scenario through the browser, against a
   throwaway control plane on `127.0.0.1:8199` (`dev/ui_e2e_server.py`; no LLM, no Sonar, no Gitea)
 - `docker build --target worker-java -t agentic-sdlc-worker-java:dev .` — Java worker image (multi-stage
-  `Dockerfile`: shared `base`, `worker-java`, `control-plane`)
-- `SDLC_LAUNCHER=docker uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100` — runs in hardened worker
+  `Dockerfile`: `worker-java` with its prompts, `control-plane` without worker code)
+- `SDLC_LAUNCHER=docker uv run sdlc-control-plane` — runs in hardened worker
   containers (`DockerLauncher`, host network in V1 dev; image tag from `SDLC_WORKER_IMAGE_TAG`, default `dev`)
 - `SDLC_DOCKER_TESTS=1 uv run pytest -m "docker and not gitea"` — worker image checks (builds `:test`, ~1 min);
   add `SDLC_GITEA_TESTS=1` and drop `and not gitea` for the end-to-end run in a container on the dev Gitea
 
 ## Non-negotiable rules
 1. **The worker never touches the database.** It talks to the control plane only through `ControlPlaneClient`
-   (in-process implementation for dev, HTTP implementation for Docker/Kubernetes).
+   over the internal HTTP API (`/internal/v1`, run token, contract header). The packages enforce it: the control
+   plane and the workers share only `packages/contract` (`tests/test_architecture.py`).
 2. **Orchestration is deterministic code.** LLMs never decide stage order, never decide gate outcomes.
    LLMs may only return validated JSON (task lists, failure classification, summaries).
 3. **Gates are plain code** that parse tool reports (JUnit XML, Checkstyle XML, JaCoCo XML, Sonar results).
@@ -97,7 +106,7 @@ Keep this list in sync with what exists.
     confirmation policy.
 
 ## Conventions
-- Type hints everywhere; `mypy --strict` on `app/`.
+- Type hints everywhere; `mypy --strict` on every package (`packages/*/src`).
 - Every gate parser has unit tests with fixture reports in `tests/fixtures/`.
 - One milestone per branch; small commits.
 - When a design decision changes, update `docs/architecture.md` and add a line to its decision log.

@@ -33,7 +33,7 @@ External: LLM API/gateway, Git host (Gitea), local Sonar, package registry or mi
 - **Control plane** owns the database and all state transitions. It serves the built Angular UI (`web/`) at `/`
   with an SPA fallback; the UI uses only the public API and follows a run's logs over Server-Sent Events.
 - **Worker** executes one run. It has no DB access. It receives its per-run secrets as files.
-- **RunLauncher** implementations: `InProcessLauncher` (dev, the default), `DockerLauncher` (V1, `SDLC_LAUNCHER=docker`),
+- **RunLauncher** implementations, chosen per run (`run.launcher`): `LocalLauncher` (dev, an `sdlc-worker` subprocess), `DockerLauncher` (V1),
   `K8sJobLauncher` (later).
   The launcher picks the worker image from the repository's stack pack.
 - `Workspace` interface (worker side): clone, run branch, checkpoint commit, reset, diff, push. After the PoC it
@@ -141,7 +141,7 @@ Package install scripts (e.g. npm lifecycle scripts) are untrusted code, like an
   ```
   `AgentResult` carries the status (`finished | max_iterations | stuck | error`), the finish message and the token
   usage and cost. Anything but `finished` fails the stage (`agent stopped: <status>`).
-- `AgentProfile` (YAML in `app/agents/profiles/`, versioned): role, version, prompt file, tools, max iterations,
+- `AgentProfile` (`profile.yaml` per step in `prompts/common/<step>/` or the stack's `prompts/<step>/`, versioned): role, version, tools, max iterations,
   optional model. Write paths, protected paths and allowed commands are bound at run time from the stack pack, so
   stack paths stay in the pack. Skills directories come later.
 - **Engine: OpenHands Software Agent SDK** (Python, MIT), used as a library in-process in the worker.
@@ -349,11 +349,7 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
     sends each as a `## Note from a human` user message, then runs again. Each is settled applied once it is in the
     conversation; a note the runner read but never sent (the run broke first) goes to the next agent stage's
     `## Notes from humans` section.
-  - **Idle reuse:** `SDLC_WORKER_IDLE_S` (default 0, off): after a `DONE` run an in-process worker waits for the
-    next `QUEUED` run of the same work item and claims it with `claim_run`; the run token moves to it. Worker
-    containers run one run (a container mounts only its first run's directory). `POST /internal/runs/{id}/next`
-    accepts a `DONE` run's token only with idle reuse on and within `SDLC_WORKER_IDLE_S` of the run's end. When
-    its reply is lost the worker asks again and gets the run its token moved to, until that run starts a stage.
+  - **Idle reuse** was removed with the control plane / worker split (2026-12-01): every run gets its own worker.
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)
@@ -392,7 +388,7 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
 - Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1), with a token read from a file.
-- `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
+- `ControlPlaneClient` has one implementation, over HTTP: `/internal/v1/runs/{id}/...` with the run token and the `X-SDLC-Contract: 1` header (another major: `426`). `packages/contract/openapi.json` and `schemas/*.json` are the checked-in contract.
 - M8 internal API as built: `/internal/runs/{id}/` + `job`, `stages/{stage}/start`, `stages/{stage}/finish`, `logs`
   (≤ 500 lines), `heartbeat`, `artifacts/{name}` (PUT, ≤ 16 MB), `finish`, `human-requests` (POST) and
   `human-requests/{rid}?wait=` (≤ 30 s), `pr`. Bearer run token (sha256 in `run.worker_token_hash`, issued at
@@ -701,5 +697,9 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   level; tests and pre-PR approvals follow the level as before.
 - 2026-12-01: follow-up prompts carry earlier jobs (request, PR text, review findings); Implement may edit
   `README.md` and `docs/**`; the Plan prompt lists the paths Tests and Implement may change.
+- 2026-12-01 (A): the code is a uv workspace of `contract`, `control-plane`, `worker-core` and `worker-java`; the
+  control plane and the workers share only the contract. In-process workers and idle reuse are gone; the launcher is
+  chosen per run (`local` subprocess or `docker`). Agent prompts are files (`prompts/common/<step>/`, the stack's
+  `prompts/<step>/`), hashed in each run's log. Spec: docs/superpowers/specs/2026-12-01-control-plane-worker-split-design.md.
 - 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
   container runs one run, because it mounts only that run's directory.

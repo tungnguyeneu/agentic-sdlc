@@ -15,7 +15,7 @@ Update this document when they do.
 | Docker | Engine + Compose v2 | Your user in the `docker` group |
 | `vm.max_map_count` | ≥ 524288 | Needed by SonarQube (Elasticsearch) |
 | `uv` | recent | Python 3.12+ is installed by `uv` |
-| JDK 21 | Temurin | Only on the host while the worker runs in-process (M1–M7); `SDLC_JAVA_HOME` if not on `PATH` |
+| JDK 21 | Temurin | On the host for `local` workers and the Java tests; `SDLC_JAVA_HOME` if not on `PATH` |
 | Network | Maven Central, Gradle | From M3: `repo.maven.apache.org`, `services.gradle.org`, `downloads.gradle.org`, `plugins.gradle.org`, and GitHub release downloads (Gradle distributions redirect there) |
 | Git | any recent | |
 
@@ -38,8 +38,8 @@ Alternative: run the worker inside the `worker-java` image from the start (more 
 
 ```
 Host
-├─ control plane   uv run uvicorn ... --host 127.0.0.1 --port 8100   (UI + API)
-├─ worker          in-process with the control plane (M1–M7)
+├─ control plane   uv run sdlc-control-plane (127.0.0.1:8100; UI + API)
+├─ worker          per run: a local `sdlc-worker` subprocess (launcher `local`) or a container (`docker`)
 └─ docker compose (dev/compose.yaml), all ports bound to 127.0.0.1
     ├─ postgres      :5432   control plane database
     ├─ gitea         :3000   Git host + PR API
@@ -175,7 +175,7 @@ Secrets are never in `.env`: it holds only the paths of the secret files. In the
 ```bash
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload
+uv run sdlc-control-plane          # or: uv run uvicorn sdlc_control_plane.api.main:app --host 127.0.0.1 --port 8100 --reload
 ```
 Build the UI once (`cd web && npm ci && npx ng build`), then open `http://127.0.0.1:8100`: runs, live logs,
 the pending-approvals inbox, approval screens with the Monaco diff, and repository settings. For UI work, run
@@ -188,8 +188,11 @@ after the run for inspection. Gate logs are in each run's `state/logs/`, feedbac
 The target repository's `.gitignore` must ignore its build outputs (`build/`, `.gradle/`, `target/`); otherwise the
 diff gate fails the run at the first gate.
 
-Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
-`uv run python -m app.worker.main --run-id <id>`.
+Workers: each run names its launcher (`launcher` on `POST /api/runs` and on follow-up jobs; the UI has a Worker
+field). `local` runs `sdlc-worker --run-id <id> --control-plane <url> --token-file <file>` as a subprocess of the
+control plane (`SDLC_LOCAL_WORKER_CMD`, default `sdlc-worker`); its output goes to `<work dir>/logs/run-<id>.log`.
+`docker` runs it in the stack's image (§7). `SDLC_LAUNCHER` is the default (`local`), `SDLC_LAUNCHERS` the allowed
+ones (`local,docker`). The worker reads only `SDLC_*` settings and secret files: never the database or `.env`.
 
 Approvals from the command line (the UI does the same through the browser): a run with `autonomy_level` `supervised` (the default) waits at the plan, the tests
 and before the push. Find what waits, look at it, decide:
@@ -216,8 +219,17 @@ curl -s -X POST localhost:8100/api/work-items/1/jobs -H 'content-type: applicati
   -d '{"request_text":"add a farewell endpoint","entry_stage":"plan"}'
 curl -s localhost:8100/api/work-items/1                   # jobs and their runs
 ```
-A follow-up continues the pushed branch `agent/wi-<n>` and updates the same PR. With `SDLC_WORKER_IDLE_S=600` an
-in-process worker waits up to 10 minutes after a `DONE` run to take the next job of the same work item.
+A follow-up continues the pushed branch `agent/wi-<n>` and updates the same PR. Its agents see each earlier job's
+request, PR text and review findings.
+
+Prompts are files: `prompts/common/<step>/` (shared) and
+`packages/worker-java/src/sdlc_worker_java/prompts/<step>/` (Java), with `profile.yaml`, `system.md`, `task.md` and
+`rules/*.md` per step (`plan`, `tests`, `implement`, `review`, `triage`). Add a rule by adding a Markdown file under
+`rules/`; a `local` worker uses it at the next run, a `docker` worker after the image is rebuilt. Each agent stage
+logs the prompt files it used with their hashes.
+
+Contract files: `packages/contract/openapi.json` (internal worker API) and `packages/contract/schemas/*.json` are
+generated; after changing the internal API or a contract type run `uv run python dev/contract_files.py --write`.
 
 ## 6. Testing by milestone
 
@@ -232,6 +244,7 @@ in-process worker waits up to 10 minutes after a `DONE` run to take the next job
 | M7 | the M6 scenario driven from the browser (`cd web && npx ng test --watch=false && npm run e2e`) | Node 22.22+, Chromium from `npx playwright install chromium` |
 | M8 | same run with the worker in a container, secrets as files (`SDLC_DOCKER_TESTS=1 SDLC_GITEA_TESTS=1 uv run pytest -m docker`) | Docker, `worker-java` image |
 | M9 | follow-up job and mailbox messages on the same PR (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
+| A | package rules (`tests/test_architecture.py`), contract files, `local` launcher (Playwright), both images (`SDLC_DOCKER_TESTS=1 uv run pytest -m "docker and not gitea"`) | Docker |
 
 Watch LLM cost from M4 on: the platform records tokens per stage; also check the provider dashboard.
 
@@ -239,7 +252,7 @@ Watch LLM cost from M4 on: the platform records tokens per stage; also check the
 
 ```bash
 docker build --target worker-java -t agentic-sdlc-worker-java:dev .
-SDLC_LAUNCHER=docker uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100
+SDLC_LAUNCHER=docker uv run sdlc-control-plane
 ```
 - `DockerLauncher` runs on the host and calls the Docker CLI. It never mounts the Docker socket into a worker.
 - One container per run, named `sdlc-run-<id>`:
@@ -247,9 +260,9 @@ SDLC_LAUNCHER=docker uv run uvicorn app.api.main:app --host 127.0.0.1 --port 810
   - limits from `SDLC_WORKER_PIDS`, `SDLC_WORKER_CPUS` and `SDLC_WORKER_MEMORY`.
 - **Mounts:**
   - the run's directory (`<work dir>/runs/<id>`), so the workspace stays on the host for inspection;
-  - the repository's build cache (`<work dir>/cache/<key>`, shared with in-process runs) and `<work dir>/sonar-locks`;
+  - the repository's build cache (`<work dir>/cache/<key>`, shared with `local` runs) and `<work dir>/sonar-locks`;
   - read-only secret files under `/run/secrets/`: the LLM key, the Sonar token, the bot's Git token and the
-    run-scoped token for the internal API (`/internal/runs/<id>/...`). The Git API token for PRs stays on the host.
+    run-scoped token for the internal API (`/internal/v1/runs/<id>/...`). The Git API token for PRs stays on the host.
 - **Network:** `--network host` (`SDLC_DOCKER_NETWORK`). The worker reaches the control plane on
   `127.0.0.1:8100` (`SDLC_CONTROL_PLANE_URL`), Gitea on `localhost:3000` and Sonar on `127.0.0.1:9000`. That is
   weaker isolation than a dedicated network; it is accepted for the PoC.
