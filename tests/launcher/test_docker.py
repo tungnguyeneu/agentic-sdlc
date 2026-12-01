@@ -1,0 +1,223 @@
+"""DockerLauncher: hardened worker containers through the Docker CLI (M8 design decision 6). No real Docker here."""
+
+import hashlib
+import stat
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api.main import create_app
+from app.core.runs import RunService
+from app.core.settings import Settings
+from app.core.states import RunStatus
+from app.db.session import session_scope
+from app.launcher.docker import DockerLauncher
+from tests.launcher.helpers import claimed_run, load
+
+SECRETS = {
+    "llm": "llm-key-value-1234567",
+    "sonar": "squ_sonarvalue12345678",
+    "git": "git-push-token-12345",
+    "api": "api-token-value-98765",
+}
+
+
+class FakeDocker:
+    """Records argv; `docker wait` returns `wait_code` once `release` is set."""
+
+    def __init__(self, wait_code: str = "0") -> None:
+        self.calls: list[list[str]] = []
+        self.wait_code = wait_code
+        self.release = threading.Event()
+        self.release.set()
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(argv))
+        if argv[1] == "wait":
+            self.release.wait(5)
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{self.wait_code}\n", stderr="")
+        if argv[1] == "stop":
+            self.release.set()
+        return subprocess.CompletedProcess(argv, 0, stdout="container-id\n", stderr="")
+
+    def verbs(self) -> list[str]:
+        return [c[1] for c in self.calls]
+
+
+def _settings(tmp: Path, **extra: Any) -> Settings:
+    files = {}
+    for name, value in SECRETS.items():
+        path = tmp / "secrets-src" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(value + "\n")
+        files[name] = path
+    return Settings(
+        _env_file=None,
+        work_dir=tmp / "work",
+        llm_model="openrouter/x/y",
+        llm_api_key_file=files["llm"],
+        sonar_url="http://127.0.0.1:9000",
+        sonar_token_file=files["sonar"],
+        git_token_file=files["git"],
+        git_api_token_file=files["api"],
+        **extra,
+    )
+
+
+def _launch(factory: sessionmaker[Session], tmp: Path, docker: FakeDocker, **extra: Any) -> tuple[DockerLauncher, int]:
+    rid = claimed_run(factory, "http://localhost:3000/sdlc/r.git")
+    launcher = DockerLauncher(factory, _settings(tmp, **extra), max_parallel=2, run=docker, uid=1000, gid=1000)
+    launcher.launch(rid)
+    return launcher, rid
+
+
+def _run_argv(docker: FakeDocker) -> list[str]:
+    return next(c for c in docker.calls if c[1] == "run")
+
+
+def test_docker_run_argv_hardening(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    launcher, rid = _launch(session_factory, tmp_path, docker)
+    launcher.wait_idle(5)
+    argv = _run_argv(docker)
+    joined = " ".join(argv)
+    for flag in (
+        "--detach",
+        f"--name sdlc-run-{rid}",
+        f"--label agentic-sdlc.run={rid}",
+        "--user 1000:1000",
+        "--read-only",
+        "--cap-drop ALL",
+        "--security-opt no-new-privileges",
+        "--pids-limit 1024",
+        "--memory 4g",
+        "--cpus 2",
+        "--network host",
+    ):
+        assert flag in joined, flag
+    assert argv[argv.index("agentic-sdlc-worker-java:dev") :] == [
+        "agentic-sdlc-worker-java:dev",
+        "python",
+        "-m",
+        "app.worker.container",
+        "--run-id",
+        str(rid),
+    ]
+    key = hashlib.sha256(b"http://localhost:3000/sdlc/r.git").hexdigest()[:16]
+    assert f"{tmp_path / 'work' / 'cache' / key}:/work/cache/{key}" in argv
+    assert f"{tmp_path / 'work' / 'runs' / str(rid)}:/work/runs/{rid}" in argv
+    assert "/var/run/docker.sock" not in joined
+
+
+def test_docker_argv_has_no_secret_values(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    launcher, rid = _launch(session_factory, tmp_path, docker)
+    argv = _run_argv(docker)
+    token = (tmp_path / "work" / "secrets" / str(rid) / "run_token").read_text().strip()
+    joined = "\n".join(argv)
+    for value in (*SECRETS.values(), token):
+        assert value not in joined
+    mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    secret_mounts = [m for m in mounts if ":/run/secrets/" in m]
+    assert sorted(m.split(":")[1] for m in secret_mounts) == [
+        "/run/secrets/git_token",
+        "/run/secrets/llm_api_key",
+        "/run/secrets/run_token",
+        "/run/secrets/sonar_token",
+    ]
+    assert all(m.endswith(":ro") for m in secret_mounts)
+    env = [argv[i + 1] for i, a in enumerate(argv) if a == "-e"]
+    assert "SDLC_LLM_API_KEY_FILE=/run/secrets/llm_api_key" in env
+    assert "SDLC_RUN_TOKEN_FILE=/run/secrets/run_token" in env
+    assert f"SDLC_RUN_ID={rid}" in env and "SDLC_LLM_MODEL=openrouter/x/y" in env
+    launcher.wait_idle(5)
+
+
+def test_api_token_never_mounted(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    launcher, _ = _launch(session_factory, tmp_path, docker)
+    joined = " ".join(_run_argv(docker))
+    assert str(tmp_path / "secrets-src" / "api") not in joined
+    assert "GIT_API_TOKEN" not in joined
+    launcher.wait_idle(5)
+
+
+def test_launch_issues_token_and_writes_file(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    docker.release.clear()  # the container keeps running
+    launcher, rid = _launch(session_factory, tmp_path, docker)
+    secrets_dir = tmp_path / "work" / "secrets" / str(rid)
+    token_file = secrets_dir / "run_token"
+    token = token_file.read_text().strip()
+    with session_scope(session_factory) as s:
+        assert RunService(s).get_run(rid).worker_token_hash == hashlib.sha256(token.encode()).hexdigest()
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
+    docker.release.set()
+    launcher.wait_idle(5)
+
+
+def test_container_crash_fails_run(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker(wait_code="137")
+    launcher, rid = _launch(session_factory, tmp_path, docker)
+    launcher.wait_idle(5)
+    run = load(session_factory, rid)
+    assert (run.status, run.error) == (RunStatus.FAILED, "worker container exited with code 137")
+    assert ["docker", "rm", "-f", f"sdlc-run-{rid}"] in docker.calls
+    assert not (tmp_path / "work" / "secrets" / str(rid)).exists()
+    assert launcher.has_capacity()
+
+
+def test_clean_exit_leaves_run_alone(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker(wait_code="0")
+    launcher, rid = _launch(session_factory, tmp_path, docker, worker_image_tag="t1")
+    launcher.wait_idle(5)
+    assert load(session_factory, rid).status == RunStatus.RUNNING  # the worker reports its own outcome
+    assert "agentic-sdlc-worker-java:t1" in _run_argv(docker)
+
+
+def test_capacity_and_shutdown_stops_containers(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    docker.release.clear()
+    settings = _settings(tmp_path)
+    launcher = DockerLauncher(session_factory, settings, max_parallel=2, run=docker, uid=1000, gid=1000)
+    first = claimed_run(session_factory, "http://localhost:3000/sdlc/a.git")
+    second = claimed_run(session_factory, "http://localhost:3000/sdlc/b.git")
+    launcher.launch(first)
+    launcher.launch(second)
+    assert not launcher.has_capacity()
+    launcher.shutdown(wait=False)
+    stops = [c for c in docker.calls if c[1] == "stop"]
+    assert sorted(c[-1] for c in stops) == [f"sdlc-run-{first}", f"sdlc-run-{second}"]
+    assert all(c[2:4] == ["-t", "10"] for c in stops)
+    launcher.wait_idle(5)
+
+
+def test_docker_run_failure_raises_and_cleans(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    def failing(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 125, stdout="", stderr="Unable to find image")
+
+    rid = claimed_run(session_factory, "http://localhost:3000/sdlc/r.git")
+    launcher = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=failing, uid=1000, gid=1000)
+    try:
+        launcher.launch(rid)
+    except RuntimeError as exc:
+        assert "docker run failed (exit 125)" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+    assert not (tmp_path / "work" / "secrets" / str(rid)).exists()
+    assert launcher.has_capacity()
+
+
+def test_create_app_picks_docker_launcher(
+    sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    settings = Settings(
+        _env_file=None, database_url=sqlite_url, launcher="docker", work_dir=tmp_path, dispatch_interval_s=60
+    )
+    with TestClient(create_app(settings, session_factory)) as client:
+        assert isinstance(client.app.state.launcher, DockerLauncher)  # type: ignore[attr-defined]

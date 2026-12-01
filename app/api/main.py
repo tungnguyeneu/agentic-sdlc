@@ -11,7 +11,9 @@ from app.api.routes import approvals, events, internal, repositories, runs
 from app.api.web import mount_web
 from app.core.settings import Settings, get_settings
 from app.db.session import make_engine, make_session_factory
+from app.launcher.base import RunLauncher
 from app.launcher.dispatcher import Dispatcher
+from app.launcher.docker import DockerLauncher
 from app.launcher.inprocess import InProcessLauncher, client_factory, default_worker_fn
 
 
@@ -31,13 +33,18 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
             finally:
                 stop.set()
             return
-        launcher = InProcessLauncher(
-            factory,
-            max_parallel=settings.max_parallel_runs,
-            worker_fn=default_worker_fn(settings),
-            artifact_dir=artifact_dir,
-            make_client=client_factory(settings, factory, artifact_dir, stop=stop),
-        )
+        launcher: RunLauncher
+        if settings.launcher == "docker":
+            launcher = DockerLauncher(factory, settings, max_parallel=settings.max_parallel_runs)
+        else:
+            launcher = InProcessLauncher(
+                factory,
+                max_parallel=settings.max_parallel_runs,
+                worker_fn=default_worker_fn(settings),
+                artifact_dir=artifact_dir,
+                make_client=client_factory(settings, factory, artifact_dir, stop=stop),
+            )
+        app.state.launcher = launcher
         dispatcher = Dispatcher(
             factory,
             launcher,
