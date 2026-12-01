@@ -102,3 +102,22 @@ describe('ChangesReviewComponent', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Cannot show the changes');
   });
 });
+
+describe('ChangesReviewComponent diff models', () => {
+  it('keeps the same model objects across change detection (the editor must not be rebuilt)', async () => {
+    const { By } = await import('@angular/platform-browser');
+    const { DiffEditorStub } = await import('../../testing/monaco-stubs');
+    const { fixture, el } = await render('tests');
+    select(fixture, el, 'src/A.java');
+    const stub = () => fixture.debugElement.query(By.directive(DiffEditorStub)).componentInstance as InstanceType<typeof DiffEditorStub>;
+    const before = [stub().originalModel(), stub().modifiedModel()];
+    const input = el.querySelector('input.line-comment') as HTMLInputElement;
+    input.value = 'typing';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(stub().originalModel()).toBe(before[0]);
+    expect(stub().modifiedModel()).toBe(before[1]);
+    expect(before[1]).toEqual({ code: 'new', language: 'java' });
+  });
+});

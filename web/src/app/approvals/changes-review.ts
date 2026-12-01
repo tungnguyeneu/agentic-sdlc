@@ -49,8 +49,8 @@ const ICONS: Record<ChangedFile['status'], string> = { added: '+', modified: '~'
             } @else {
               @for (one of [f]; track one.path) {
                 <div class="diff">
-                  <ngx-monaco-diff-editor [options]="options" [originalModel]="model(one.original, one.path)"
-                                          [modifiedModel]="model(one.modified, one.path)" (onInit)="editor = $any($event)" />
+                  <ngx-monaco-diff-editor [options]="options" [originalModel]="originalModel()"
+                                          [modifiedModel]="modifiedModel()" (onInit)="editor = $any($event)" />
                 </div>
               }
             }
@@ -117,6 +117,9 @@ export class ChangesReviewComponent {
   readonly files = computed(() => orderFiles(this.parsed()?.files ?? []));
   readonly chosen = signal<ChangedFile | null>(null);
   readonly selected = computed(() => this.chosen() ?? this.files()[0] ?? null);
+  // One object per selected file: the wrapper rebuilds the whole editor (cursor, scroll, diff) on a new input.
+  readonly originalModel = computed<DiffEditorModel>(() => this.model('original'));
+  readonly modifiedModel = computed<DiffEditorModel>(() => this.model('modified'));
   readonly list = signal<InlineCommentIn[]>([]);
   editor: DiffEditorLike | null = null;
   draft = '';
@@ -126,8 +129,10 @@ export class ChangesReviewComponent {
     this.chosen.set(f);
   }
 
-  model(code: string | null, path: string): DiffEditorModel {
-    return { code: code ?? '', language: languageFor(path) };
+
+  private model(side: 'original' | 'modified'): DiffEditorModel {
+    const f = this.selected();
+    return { code: f?.[side] ?? '', language: f ? languageFor(f.path) : 'plaintext' };
   }
 
   addComment(f: ChangedFile): void {

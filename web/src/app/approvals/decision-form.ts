@@ -98,6 +98,9 @@ export class DecisionFormComponent {
   }
 
   submit(option: Decision): void {
+    if (this.busy()) {
+      return; // one decision per click, however fast the clicks
+    }
     this.error.set('');
     let body;
     try {

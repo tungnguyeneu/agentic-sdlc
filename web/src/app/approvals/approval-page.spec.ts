@@ -12,9 +12,10 @@ import { ApprovalPage } from './approval-page';
 @Component({ template: '' })
 class Blank {}
 
-async function render(current: ApprovalOut, decide: () => Observable<ApprovalOut>) {
+async function render(current: ApprovalOut, decide: () => Observable<ApprovalOut>, after?: ApprovalOut) {
+  let calls = 0;
   const api = {
-    approval: vi.fn(() => of(current)),
+    approval: vi.fn(() => of(calls++ === 0 || !after ? current : after)),
     decide: vi.fn(decide),
     artifactText: () => of(''),
     artifacts: () => of([]),
@@ -42,14 +43,26 @@ function button(el: HTMLElement, label: string): HTMLButtonElement {
 describe('ApprovalPage', () => {
   it('shows 409 and reloads', async () => {
     const pending = new Subject<ApprovalOut>();
-    const { fixture, api, el } = await render(approval(), () => pending);
+    const decidedElsewhere = approval({ status: 'decided', decision: 'approve', decided_by: 'me' });
+    const { fixture, api, el } = await render(approval(), () => pending, decidedElsewhere);
     button(el, 'Approve').click();
     fixture.detectChanges();
     expect(button(el, 'Approve').disabled).toBe(true);
     pending.error(new HttpErrorResponse({ status: 409, error: { detail: 'approval 4 is decided' } }));
     fixture.detectChanges();
     expect(el.textContent).toContain('This request was already decided or expired');
+    expect(el.textContent).toContain('approve by me');
     expect(api.approval).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends one decision for a double submit', async () => {
+    const pending = new Subject<ApprovalOut>();
+    const plan = approval({ kind: 'plan', stage: 'plan', options: ['approve', 'edit', 'request_changes', 'reject'] });
+    const { fixture, api } = await render(plan, () => pending);
+    const page = fixture.componentInstance;
+    page.submitEdit({ title: 'x' });
+    page.submitEdit({ title: 'x' });
+    expect(api.decide).toHaveBeenCalledTimes(1);
   });
 
   it('shows a 422 detail and keeps the form', async () => {

@@ -6,7 +6,7 @@ import { Tag } from 'primeng/tag';
 import { ApiService, apiError } from '../api/api.service';
 import { ApprovalOut, ArtifactOut, InlineCommentIn } from '../api/models';
 import { ArtifactViewer } from '../shared/artifact-viewer';
-import { DecisionFormComponent } from './decision-form';
+import { DecisionFormComponent, STALE_MESSAGE } from './decision-form';
 import { ChangesReviewComponent } from './changes-review';
 import { PlanReviewComponent } from './plan-review';
 
@@ -60,7 +60,7 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
       }
 
       @if (a.status === 'pending') {
-        <sdlc-decision-form [approval]="a" [comments]="comments()" (decided)="onDecided($event)" (stale)="load()" />
+        <sdlc-decision-form [approval]="a" [comments]="comments()" (decided)="onDecided($event)" (stale)="onStale()" />
       } @else {
         <p class="outcome">
           {{ a.decision ?? a.status }}@if (a.decided_by) { by {{ a.decided_by }}}
@@ -70,6 +70,9 @@ export const KIND_LABELS: Record<ApprovalOut['kind'], string> = {
           <pre class="text">{{ a.comment }}</pre>
         }
       }
+    }
+    @if (notice()) {
+      <p class="error notice">{{ notice() }}</p>
     }
     @if (error()) {
       <p class="error">{{ error() }}</p>
@@ -89,6 +92,7 @@ export class ApprovalPage implements OnInit {
   readonly approval = signal<ApprovalOut | null>(null);
   readonly comments = signal<InlineCommentIn[]>([]);
   readonly error = signal('');
+  readonly notice = signal('');
   readonly planText = signal<string | null>(null);
   readonly previousText = signal<string | undefined>(undefined);
   readonly changesText = signal<string | null>(null);
@@ -113,6 +117,12 @@ export class ApprovalPage implements OnInit {
       },
       error: (e: unknown) => this.error.set(apiError(e)),
     });
+  }
+
+  onStale(): void {
+    // The form goes away when the reloaded request is no longer pending: the page keeps the message.
+    this.notice.set(STALE_MESSAGE);
+    this.load();
   }
 
   submitEdit(plan: Record<string, unknown>): void {
