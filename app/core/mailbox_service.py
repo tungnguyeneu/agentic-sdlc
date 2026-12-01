@@ -15,8 +15,13 @@ from sqlalchemy.orm import Session
 from app.core.approvals import NotPending
 from app.core.clock import utcnow
 from app.core.mailbox import MAX_BODY_CHARS, MailMessage, MessageStatus, MessageType
-from app.core.runs import NotFound, RunService
-from app.db.models import AuditEvent, Message, WorkItem
+from app.core.runs import CONTROL_MESSAGES, NotFound, RunService
+from app.core.states import ACTIVE, RunStatus
+from app.db.models import AuditEvent, Job, Message, Run, WorkItem
+
+
+class NoActiveRun(Exception):
+    """pause, resume and cancel act on an active or queued run; the work item has none."""
 
 
 class MailboxService:
@@ -29,6 +34,16 @@ class MailboxService:
             raise NotFound(f"work item {work_item_id}")
         if len(body) > MAX_BODY_CHARS:
             raise ValueError(f"message body over {MAX_BODY_CHARS} characters")
+        if MessageType(type).value in CONTROL_MESSAGES:
+            live = [s.value for s in (*ACTIVE, RunStatus.QUEUED)]
+            busy = self.session.scalar(
+                select(Run.id)
+                .join(Job, Run.job_id == Job.id)
+                .where(Job.work_item_id == work_item_id, Run.status.in_(live))
+                .limit(1)
+            )
+            if busy is None:
+                raise NoActiveRun(f"no run of work item {work_item_id} is active or queued: nothing to {type}")
         message = Message(
             work_item_id=work_item_id,
             type=MessageType(type),

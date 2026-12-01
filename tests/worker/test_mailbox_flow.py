@@ -130,7 +130,7 @@ def test_paused_worker_waits_for_resume(tmp_path: Path) -> None:
     status = run_worker(1, client, workspace_factory=factory, human=HumanLoop(poll_s=0))
     assert status is RunStatus.DONE
     assert client.paused == [True, False]
-    assert waits[0] == (frozenset({T.RESUME, T.CANCEL}), 0)
+    assert waits[0] == (frozenset(MessageType), 0)
     assert len(client.names("heartbeat")) >= 3
 
 
@@ -202,3 +202,51 @@ def test_gate_stages_get_no_inbox(tmp_path: Path) -> None:
     run_worker(1, client, workspace_factory=factory, handlers={Stage.BUILD: record, Stage.PLAN: record})
     by_stage = {c.stage: c for c in contexts}
     assert by_stage[Stage.PLAN].inbox is not None and by_stage[Stage.BUILD].inbox is None
+
+
+def test_cancel_settles_the_rest_before_the_run_ends(tmp_path: Path) -> None:
+    batch = [mail(1, T.CANCEL), mail(2, T.INFO, "late"), mail(3, T.PAUSE)]
+    status, client, _, _ = _run(tmp_path, {Stage.PLAN: batch})
+    assert status is RunStatus.CANCELLED
+    assert client.settled == [
+        (1, True, "cancelled the run"),
+        (2, False, "the run was cancelled"),
+        (3, False, "the run was cancelled"),
+    ]
+
+
+def test_cancel_rejects_unshown_notes_before_the_run_ends(tmp_path: Path) -> None:
+    status, client, _, _ = _run(tmp_path, {Stage.TESTS: [mail(1, T.INFO, "x")], Stage.IMPLEMENT: [mail(2, T.CANCEL)]})
+    assert status is RunStatus.CANCELLED
+    assert (1, True, "shown to the implement agent") in client.settled
+    status, client, _, _ = _run(tmp_path / "b", {Stage.SONAR: [mail(1, T.INFO, "x"), mail(2, T.CANCEL)]})
+    assert client.settled == [(2, True, "cancelled the run"), (1, False, "no agent stage ran after it")]
+
+
+def test_messages_while_paused(tmp_path: Path) -> None:
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous", mail_after={Stage.PLAN: [mail(1, T.PAUSE)]})
+    inner = client.messages
+    sent = False
+
+    def messages(run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        nonlocal sent
+        if client.paused == [True] and not sent:  # posted while the run waits paused
+            sent = True
+            client.mailbox += [mail(2, T.PAUSE), mail(3, T.INSTRUCTION, "test the edge"), mail(4, T.RESUME)]
+        return inner(run_id, types=types, wait_s=wait_s)
+
+    client.messages = messages  # type: ignore[method-assign]
+    recorder = Recorder()
+    factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    status = run_worker(1, client, workspace_factory=factory, handlers=recorder.handlers(), human=HumanLoop(poll_s=0))
+    assert status is RunStatus.DONE
+    assert client.paused == [True, False]
+    assert client.settled == [
+        (1, True, "paused"),
+        (2, False, "the run is already paused"),
+        (3, True, "re-entered tests"),
+        (4, True, "resumed"),
+    ]
+    (tests_ctx,) = recorder.ran(Stage.TESTS)
+    assert tests_ctx.feedback is not None and "test the edge" in tests_ctx.feedback

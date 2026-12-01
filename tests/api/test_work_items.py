@@ -85,3 +85,10 @@ def test_message_body_capped(client: TestClient) -> None:
     assert r.status_code == 422
     r = client.post(f"/api/work-items/{wi}/messages", json={"type": "info", "body": "x" * 20_000})
     assert r.status_code == 201
+
+
+def test_control_message_without_a_run_is_409(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    run = _run(client)
+    _finish(session_factory, run["id"])
+    r = client.post(f"/api/work-items/{run['work_item_id']}/messages", json={"type": "cancel"})
+    assert r.status_code == 409 and "no run" in r.json()["detail"]

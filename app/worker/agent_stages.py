@@ -256,6 +256,7 @@ def review_prompt(ctx: StageContext, diff: str, truncated: bool, criteria_ids: S
         f"# Changed files\n\n{changed}\n"
         f"# Diff\n\n{_fence(diff, 'diff')}{note}\n"
         f"# Criteria to judge\n\n{criteria}\n"
+        f"{_feedback_section(ctx)}"
     )
 
 

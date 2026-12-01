@@ -103,14 +103,41 @@ def test_internal_mailbox_pause_and_next(client: TestClient, session_factory: se
     assert client.get(f"/api/runs/{rid}").json()["status"] == "PAUSED"
     assert client.post(f"{base}/pause", json={"paused": False}, headers=h).status_code == 200
     assert client.post(f"{base}/finish", json={"status": "DONE"}, headers=h).status_code == 200
-    # The ended run's worker may still wait for the next job of its work item.
-    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": None}
-    with session_scope(session_factory) as s:
-        follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
-    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
-    assert client.get(f"/api/runs/{follow}").json()["status"] == "RUNNING"
-    assert client.get(f"/internal/runs/{follow}/job", headers=h).status_code == 200  # same token, new run
-    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 401  # the token moved
+    # Idle reuse is off by default: an ended run's token is dead, also for /next.
+    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 409
+
+
+def _idle_client(sqlite_url: str, factory: sessionmaker[Session], idle_s: float) -> TestClient:
+    from app.api.main import create_app
+    from app.core.settings import Settings
+
+    settings = Settings(_env_file=None, database_url=sqlite_url, dispatcher_enabled=False, worker_idle_s=idle_s)
+    return TestClient(create_app(settings, factory))
+
+
+def test_internal_next_with_idle_reuse(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
+    from datetime import timedelta
+
+    from app.core.clock import utcnow
+
+    rid = claimed_run(session_factory)
+    h = _auth(_token(session_factory, rid))
+    base = f"/internal/runs/{rid}"
+    with _idle_client(sqlite_url, session_factory, 60) as client:
+        assert client.post(f"{base}/finish", json={"status": "DONE"}, headers=h).status_code == 200
+        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": None}
+        with session_scope(session_factory) as s:
+            wi = RunService(s).get_run(rid).job.work_item_id
+            follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
+        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
+        assert client.get(f"/api/runs/{follow}").json()["status"] == "RUNNING"
+        assert client.get(f"/internal/runs/{follow}/job", headers=h).status_code == 200  # same token, new run
+        assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 401  # the token moved
+        # Past the idle window the ended run's token is dead.
+        assert client.post(f"/internal/runs/{follow}/finish", json={"status": "DONE"}, headers=h).status_code == 200
+        with session_scope(session_factory) as s:
+            RunService(s).get_run(follow).ended_at = utcnow() - timedelta(seconds=61)
+        assert client.post(f"/internal/runs/{follow}/next", json={"wait": 0}, headers=h).status_code == 409
 
 
 def test_internal_next_refuses_failed_run(client: TestClient, session_factory: sessionmaker[Session]) -> None:

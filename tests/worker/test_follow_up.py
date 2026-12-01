@@ -87,3 +87,21 @@ def test_follow_up_without_branch_fails(tmp_path: Path) -> None:
     assert status is RunStatus.FAILED
     (_run, final, error) = client.names("finish_run")[-1]
     assert final is RunStatus.FAILED and "run branch agent/wi-1 not found" in (error or "")
+
+
+def test_follow_up_after_human_push(tmp_path: Path) -> None:
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    remote = url.removeprefix("file://")
+    assert _job(tmp_path, url, 1, "initial", "first.txt")[0] is RunStatus.DONE
+    clone = tmp_path / "human"
+    run_git(["clone", "--quiet", "--branch", "agent/wi-1", url, str(clone)], tmp_path)
+    (clone / "README-human.md").write_text("by hand\n")
+    run_git(["add", "README-human.md"], clone)
+    run_git(["-c", "user.name=h", "-c", "user.email=h@x", "commit", "--quiet", "-m", "human"], clone)
+    run_git(["push", "--quiet", "origin", "agent/wi-1"], clone)
+    human_tip = run_git(["--git-dir", remote, "rev-parse", "agent/wi-1"], tmp_path).strip()
+    status, client, recorder = _job(tmp_path, url, 2, "follow_up", "second.txt")
+    assert status is RunStatus.DONE, client.names("finish_run")
+    (plan_ctx,) = recorder.ran(Stage.PLAN)
+    assert (plan_ctx.workspace.root / "README-human.md").is_file()
+    assert run_git(["--git-dir", remote, "merge-base", "--is-ancestor", human_tip, "agent/wi-1"], tmp_path) == ""

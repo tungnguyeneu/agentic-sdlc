@@ -6,6 +6,7 @@ needs the run-scoped bearer token of that run, and the run must not have ended.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request
@@ -29,13 +30,19 @@ MAX_LOG_LINES = 500
 MAX_WAIT_S = 30
 
 
-def _check(run_id: int, request: Request, authorization: str | None, ended_ok: frozenset[RunStatus]) -> int:
+def _check(
+    run_id: int,
+    request: Request,
+    authorization: str | None,
+    ended_ok: frozenset[RunStatus],
+    ended_within: timedelta | None = None,
+) -> int:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="run token required")
     try:
         with session_scope(request.app.state.session_factory) as s:
-            RunService(s).check_worker_token(run_id, token, ended_ok=ended_ok)
+            RunService(s).check_worker_token(run_id, token, ended_ok=ended_ok, ended_within=ended_within)
     except InvalidToken as exc:
         raise HTTPException(status_code=401, detail="invalid run token") from exc
     except InvalidTransition as exc:
@@ -56,8 +63,12 @@ def done_worker_run(
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
 ) -> int:
-    """For `/next` only: the worker of a run that ended DONE may wait for the next job of its work item."""
-    return _check(run_id, request, authorization, frozenset({RunStatus.DONE}))
+    """For `/next` only: with idle reuse on, the worker of a run that ended DONE less than `worker_idle_s` ago may
+    take the next job of its work item. With it off (the default) an ended run's token is dead."""
+    idle_s = request.app.state.settings.worker_idle_s
+    if idle_s <= 0:
+        raise HTTPException(status_code=409, detail="run has ended (idle worker reuse is off)")
+    return _check(run_id, request, authorization, frozenset({RunStatus.DONE}), timedelta(seconds=idle_s))
 
 
 RunDep = Annotated[int, Depends(worker_run)]

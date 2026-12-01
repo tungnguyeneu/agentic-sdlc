@@ -113,3 +113,56 @@ def test_to_mail_message(session_factory: sessionmaker[Session]) -> None:
         (row,) = box.deliver(rid, frozenset(MessageType))
         mail = MailboxService.to_mail(row)
         assert (mail.id, mail.type, mail.body, mail.sender) == (row.id, MessageType.INSTRUCTION, "rename it", "ann")
+
+
+def test_run_end_rejects_messages_it_holds(session_factory: sessionmaker[Session]) -> None:
+    from app.core.states import RunStatus
+
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        service, box = RunService(s), MailboxService(s)
+        service.transition(rid, RunStatus.RUNNING, actor="system")
+        wi = _work_item(s, rid)
+        held = box.post(wi, MessageType.INFO, "a", actor="me")
+        box.deliver(rid, frozenset(MessageType))
+        later = box.post(wi, MessageType.INFO, "for the next job", actor="me")
+        service.transition(rid, RunStatus.INTERRUPTED, actor="system", error="heartbeat lost")
+        s.flush()
+        assert (held.status, held.note) == ("rejected", "the run ended (INTERRUPTED) before applying it")
+        assert held.settled_at is not None
+        assert later.status == "pending"  # info waits for the next run of the work item
+        actions = [a.action for a in s.scalars(select(AuditEvent).order_by(AuditEvent.id))]
+        assert "message.rejected" in actions
+
+
+def test_run_end_rejects_pending_control_messages(session_factory: sessionmaker[Session]) -> None:
+    from app.core.states import RunStatus
+
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        service, box = RunService(s), MailboxService(s)
+        service.transition(rid, RunStatus.RUNNING, actor="system")
+        wi = _work_item(s, rid)
+        cancel = box.post(wi, MessageType.CANCEL, "", actor="me")
+        pause = box.post(wi, MessageType.PAUSE, "", actor="me")
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        s.flush()
+        assert [(m.status, m.note) for m in (cancel, pause)] == [("rejected", "no run was active to apply it")] * 2
+
+
+def test_control_message_needs_an_active_or_queued_run(session_factory: sessionmaker[Session]) -> None:
+    from app.core.mailbox_service import NoActiveRun
+    from app.core.states import RunStatus
+
+    with session_scope(session_factory) as s:
+        rid = _run(s)
+        wi = _work_item(s, rid)
+        box = MailboxService(s)
+        assert box.post(wi, MessageType.PAUSE, "", actor="me").status == "pending"  # queued run
+        service = RunService(s)
+        service.transition(rid, RunStatus.RUNNING, actor="system")
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        for kind in (MessageType.PAUSE, MessageType.RESUME, MessageType.CANCEL):
+            with pytest.raises(NoActiveRun):
+                box.post(wi, kind, "", actor="me")
+        assert box.post(wi, MessageType.INFO, "for the next job", actor="me").status == "pending"

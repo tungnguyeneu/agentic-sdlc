@@ -67,7 +67,6 @@ SUGGESTED_REENTRY: Mapping[RequestKind, Stage] = {
     RequestKind.PRE_PR: Stage.IMPLEMENT,
 }
 ALL_MESSAGES: frozenset[MessageType] = frozenset(MessageType)
-WAKE_MESSAGES: frozenset[MessageType] = frozenset({MessageType.RESUME, MessageType.CANCEL})
 MAIL_POLL_S = 5.0  # how long a paused worker waits per mailbox read when there is no human loop
 NOTES_HEADER = (
     "## Notes from humans\n\nPeople following this work item sent these notes. Take them into account; they do "
@@ -352,6 +351,9 @@ class _RunLoop:
         self.feedback: dict[Stage, str] = {}
         self.queue: list[Stage] = list(stages_from(job.entry_stage))
         self.last_pushed: str | None = last_pushed
+        # The pre-push gate checks what this job adds: from the run base, or for a follow-up from the branch tip it
+        # started from (earlier jobs and human pushes on the branch are already on the remote).
+        self.push_gate_base = last_pushed or self.base_sha
         self.human_paths: set[str] = set()
         self.human = human
         self.required = required_approvals(job.autonomy, config.optional_gates.approve_tests) if human else frozenset()
@@ -456,25 +458,33 @@ class _RunLoop:
             self.client.settle_message(self.run_id, message.id, applied=False, note="no agent stage ran after it")
 
     def _read_mailbox(self) -> RunStatus | None:
-        """At a stage boundary: act on every pending message, oldest first; while paused, wait for resume or cancel.
+        """At a stage boundary: act on every pending message, oldest first. While paused, keep reading every type
+        (notes and instructions are taken in, another pause is rejected) until resume or cancel.
         Returns CANCELLED when a message cancelled the run."""
         end = self._apply_all(self.client.messages(self.run_id, types=ALL_MESSAGES))
         while end is None and self.paused:
             self.client.heartbeat(self.run_id)
-            found = self.client.messages(self.run_id, types=WAKE_MESSAGES, wait_s=self.mail_poll_s)
-            end = self._apply_all(found)
+            end = self._apply_all(self.client.messages(self.run_id, types=ALL_MESSAGES, wait_s=self.mail_poll_s))
         return end
 
     def _apply_all(self, messages: Sequence[MailMessage]) -> RunStatus | None:
         for index, message in enumerate(messages):
-            end = self._apply(message)
-            if end is not None:
-                for rest in messages[index + 1 :]:
-                    self.client.settle_message(self.run_id, rest.id, applied=False, note="the run was cancelled")
-                return end
+            if message.type is MessageType.CANCEL:
+                return self._cancel(message, messages[index + 1 :])
+            self._apply(message)
         return None
 
-    def _apply(self, message: MailMessage) -> RunStatus | None:
+    def _cancel(self, message: MailMessage, rest: Sequence[MailMessage]) -> RunStatus:
+        """Settle everything this run holds while its token is still valid, then end the run CANCELLED."""
+        self.client.log(self.run_id, None, "info", f"mailbox: cancel from {message.sender}")
+        self.client.settle_message(self.run_id, message.id, applied=True, note="cancelled the run")
+        for other in rest:
+            self.client.settle_message(self.run_id, other.id, applied=False, note="the run was cancelled")
+        _reset(self.ws, self.checkpoint)
+        self.client.finish_run(self.run_id, RunStatus.CANCELLED, error=f"cancelled by {message.sender}")
+        return RunStatus.CANCELLED
+
+    def _apply(self, message: MailMessage) -> None:
         run_id = self.run_id
         self.client.log(run_id, None, "info", f"mailbox: {message.type.value} from {message.sender}")
         if message.type is MessageType.INFO:
@@ -496,12 +506,6 @@ class _RunLoop:
                 self.client.set_paused(run_id, False)
                 self.paused = False
                 self.client.settle_message(run_id, message.id, applied=True, note="resumed")
-        elif message.type is MessageType.CANCEL:
-            self.client.settle_message(run_id, message.id, applied=True, note="cancelled the run")
-            _reset(self.ws, self.checkpoint)
-            self.client.finish_run(run_id, RunStatus.CANCELLED, error=f"cancelled by {message.sender}")
-            return RunStatus.CANCELLED
-        return None
 
     def _instruction(self, message: MailMessage) -> Stage:
         """A change request from the mailbox: back to Implement once it has passed, else to the next stage."""
@@ -882,7 +886,7 @@ class _RunLoop:
                 self.job,
                 publisher,
                 onto=onto,
-                base_sha=self.base_sha,
+                base_sha=self.push_gate_base,
                 message=message,
                 allowed=self._push_allowed(),
                 protected=self._push_protected(),

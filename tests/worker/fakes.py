@@ -39,6 +39,7 @@ class RecordingClient:
         self.mailbox: list[MailMessage] = list(self.mail_after.pop(None, []))
         self.settled: list[tuple[int, bool, str]] = []
         self.paused: list[bool] = []
+        self.ended = False  # like the internal API: an ended run's token can no longer settle messages
         self.job = JobSpec(
             run_id=1,
             job_id=1,
@@ -76,6 +77,7 @@ class RecordingClient:
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         self.calls.append(("finish_run", (run_id, status, error)))
+        self.ended = True
 
     def request_human(self, run_id: int, request: HumanRequest) -> int:
         self.calls.append(("request_human", (run_id, request)))
@@ -106,6 +108,8 @@ class RecordingClient:
 
     def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
         self.calls.append(("settle_message", (run_id, message_id, applied, note)))
+        if self.ended:
+            raise RuntimeError("409: run has ended")
         self.settled.append((message_id, applied, note))
 
     def set_paused(self, run_id: int, paused: bool) -> None:

@@ -27,8 +27,14 @@ from tests.launcher.helpers import claimed_run, remote_url
 SECRET = "s3cr3t-value-123"
 
 
-def _app(sqlite_url: str, factory: sessionmaker[Session], tmp: Path) -> TestClient:
-    settings = Settings(_env_file=None, database_url=sqlite_url, dispatcher_enabled=False, work_dir=tmp / "cp")
+def _app(sqlite_url: str, factory: sessionmaker[Session], tmp: Path, **extra: object) -> TestClient:
+    settings = Settings(
+        _env_file=None,
+        database_url=sqlite_url,
+        dispatcher_enabled=False,
+        work_dir=tmp / "cp",
+        **extra,  # type: ignore[arg-type]
+    )
     return TestClient(create_app(settings, factory))
 
 
@@ -228,7 +234,8 @@ def test_http_mailbox_pause_next_round_trip(
     from app.core.mailbox_service import MailboxService
 
     rid = claimed_run(session_factory)
-    client = _client(session_factory, rid, tmp_path, _app(sqlite_url, session_factory, tmp_path))
+    api = _app(sqlite_url, session_factory, tmp_path, worker_idle_s=60)
+    client = _client(session_factory, rid, tmp_path, api)
     with session_scope(session_factory) as s:
         wi = RunService(s).get_run(rid).job.work_item_id
         MailboxService(s).post(wi, MessageType.INFO, "use UTC", actor="me")

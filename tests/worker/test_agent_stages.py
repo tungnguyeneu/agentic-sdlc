@@ -390,3 +390,14 @@ def test_agent_stage_passes_inbox(tmp_path: Path) -> None:
     ctx = dataclasses.replace(_ctx(tmp_path, Stage.PLAN), inbox=inbox)
     make_agent_handlers(_deps(runner))[Stage.PLAN](ctx)
     assert runner.inboxes == [inbox]
+
+
+def test_review_prompt_carries_human_notes(tmp_path: Path) -> None:
+    import dataclasses
+
+    from app.worker.agent_stages import review_prompt
+
+    ctx = dataclasses.replace(_review_ctx(tmp_path), feedback="## Notes from humans\n\nuse UTC\n")
+    prompt = review_prompt(ctx, "d", False, ["AC-1"])
+    assert "## Notes from humans" in prompt and "use UTC" in prompt
+    assert "# Feedback" not in review_prompt(_review_ctx(tmp_path / "b"), "d", False, ["AC-1"])

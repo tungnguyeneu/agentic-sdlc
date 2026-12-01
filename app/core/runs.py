@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -26,7 +26,9 @@ from app.core.states import (
     check_transition,
 )
 from app.core.validation import run_branch_name
-from app.db.models import AuditEvent, Job, Repository, Run, StageResult, WorkItem
+from app.db.models import AuditEvent, Job, Message, Repository, Run, StageResult, WorkItem
+
+CONTROL_MESSAGES = ("pause", "resume", "cancel")  # mailbox types that act on the active run only
 
 
 class NotFound(Exception):
@@ -200,6 +202,8 @@ class RunService:
                     result.summary = result.summary or f"run ended: {target.value}"
         if error is not None:
             run.error = error
+        if target in TERMINAL:
+            self._settle_left_messages(run, target, now)
         run.job.status = target
         self._audit(actor, "run.transition", f"run:{run.id}", {"from": current.value, "to": target.value})
         self.session.flush()
@@ -274,8 +278,16 @@ class RunService:
         self.session.flush()
         return token
 
-    def check_worker_token(self, run_id: int, token: str, *, ended_ok: frozenset[RunStatus] = frozenset()) -> Run:
-        """The run, if `token` is its worker's token and the run has not ended (or ended in one of `ended_ok`)."""
+    def check_worker_token(
+        self,
+        run_id: int,
+        token: str,
+        *,
+        ended_ok: frozenset[RunStatus] = frozenset(),
+        ended_within: timedelta | None = None,
+    ) -> Run:
+        """The run, if `token` is its worker's token and the run has not ended, or ended in one of `ended_ok` less
+        than `ended_within` ago."""
         run = self.session.get(Run, run_id)
         if (
             run is None
@@ -284,13 +296,39 @@ class RunService:
         ):
             raise InvalidToken(f"run {run_id}")
         status = RunStatus(run.status)
-        if status in TERMINAL and status not in ended_ok:
-            raise InvalidTransition(status, status)
+        if status in TERMINAL:
+            ended = run.ended_at
+            if ended is not None and ended.tzinfo is None:
+                ended = ended.replace(tzinfo=UTC)  # SQLite returns naive timestamps
+            recent = ended_within is not None and ended is not None and self.clock() - ended < ended_within
+            if status not in ended_ok or not recent:
+                raise InvalidTransition(status, status)
         return run
 
     def heartbeat(self, run_id: int) -> None:
         self.get_run(run_id).heartbeat_at = self.clock()
         self.session.flush()
+
+    def _settle_left_messages(self, run: Run, target: RunStatus, now: datetime) -> None:
+        """Whatever way a run ends (worker, sweep, crash, API), no mailbox message stays half-handled: the messages
+        it holds are rejected, and so are pending pause/resume/cancel messages, which only act on an active run.
+        Pending info and instruction messages wait for the next run of the work item."""
+        held = self.session.scalars(select(Message).where(Message.run_id == run.id, Message.status == "delivered"))
+        control = self.session.scalars(
+            select(Message).where(
+                Message.work_item_id == run.job.work_item_id,
+                Message.status == "pending",
+                Message.type.in_(CONTROL_MESSAGES),
+            )
+        )
+        for message, note in [
+            *((m, f"the run ended ({target.value}) before applying it") for m in held),
+            *((m, "no run was active to apply it") for m in control),
+        ]:
+            message.status = "rejected"
+            message.note = note
+            message.settled_at = now
+            self._audit("system", "message.rejected", f"message:{message.id}", {"run_id": run.id, "note": note})
 
     def _audit(self, actor: str, action: str, target: str, payload: dict[str, Any]) -> None:
         self.session.add(AuditEvent(actor=actor, action=action, target=target, payload=payload, ts=self.clock()))

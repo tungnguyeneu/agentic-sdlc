@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.api.deps import SessionDep, SettingsDep
 from app.api.routes.runs import to_run_out
 from app.api.schemas import MAX_ID, FollowUpIn, JobOut, MessageIn, MessageOut, RunOut, WorkItemOut
-from app.core.mailbox_service import MailboxService
+from app.core.mailbox_service import MailboxService, NoActiveRun
 from app.core.runs import JobQueued, NotFound, RunService
 from app.core.states import Stage
 from app.db.models import Job, Run, WorkItem
@@ -82,4 +82,6 @@ def post_message(work_item_id: WorkItemId, body: MessageIn, session: SessionDep,
         message = MailboxService(session).post(work_item_id, body.type, body.body, actor=settings.local_user)
     except NotFound as exc:
         raise HTTPException(status_code=404, detail=NOT_FOUND) from exc
+    except NoActiveRun as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return MessageOut.model_validate(message)

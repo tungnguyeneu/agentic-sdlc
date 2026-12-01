@@ -316,8 +316,9 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 - As built (M9):
   - **Follow-up job** (`POST /api/work-items/{id}/jobs`, entry stage `plan`, `tests` or `implement`; one queued job
     per work item). The worker clones the base branch, fetches the pushed run branch and resets to it. The run base
-    is the merge base with the base branch and the last push is the branch tip: the diff and the pre-push gate cover
-    the whole branch, and the next push is a fast-forward. No rebase when the base branch moved. A missing run
+    is the merge base with the base branch and the last push is the branch tip: the PR diff and the review cover the
+    whole branch, the pre-push gate checks what this job adds (from the tip it started from, so earlier jobs' and
+    human commits pass), and the next push is a fast-forward. No rebase when the base branch moved. A missing run
     branch fails the job at setup.
   - **PR per job:** the control plane stores each job's PR title and text (`job.pr_title`, `job.pr_section`). The
     PR keeps the first job's title. With two jobs or more the body is `# Job <n> (<kind>)` sections joined by `---`,
@@ -328,18 +329,22 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
       and Review when an agent runs it) and is settled applied when shown;
     - `instruction` re-enters Implement once it has passed (else the next stage), with a `## Instruction from a
       human` section;
-    - `pause` moves the run to `PAUSED`; the worker then waits for `resume` or `cancel` and keeps heartbeating;
-    - `resume` without a pause and a second `pause` are rejected;
-    - `cancel` resets to the checkpoint and ends the run `CANCELLED`; later messages in the same batch are rejected.
+    - `pause` moves the run to `PAUSED`; the worker keeps heartbeating and reading every type until `resume` or
+      `cancel` (notes and instructions sent meanwhile are taken in before the next stage);
+    - `resume` without a pause and a `pause` while paused are rejected;
+    - `cancel` settles the rest of its batch rejected, resets to the checkpoint and ends the run `CANCELLED`.
+    - `pause`, `resume` and `cancel` are refused (409) when no run of the work item is active or queued.
 
-    Notes no agent stage saw are rejected before the run ends. Applied `info` and `instruction` texts are listed in
+    Notes no agent stage saw are rejected before the run ends. Whatever way a run ends (worker, sweep, crash, API),
+    the control plane rejects the messages it still holds and the work item's pending `pause`/`resume`/`cancel`. Applied `info` and `instruction` texts are listed in
     the job's PR section under `## Notes from humans` (one line each).
   - **Between agent turns:** agent stages get an inbox. After a tool observation (at most every 2 s) the OpenHands
     runner reads `info` messages, pauses the conversation (the pause lands between steps, never mid tool call) and
     sends each as a `## Note from a human` user message, then runs again. Each is settled applied when handed over.
   - **Idle reuse:** `SDLC_WORKER_IDLE_S` (default 0, off): after a `DONE` run an in-process worker waits for the
     next `QUEUED` run of the same work item and claims it with `claim_run`; the run token moves to it. Worker
-    containers run one run (a container mounts only its first run's directory).
+    containers run one run (a container mounts only its first run's directory). `POST /internal/runs/{id}/next`
+    accepts a `DONE` run's token only with idle reuse on and within `SDLC_WORKER_IDLE_S` of the run's end.
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)
@@ -389,8 +394,9 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
   no API token file is set: the branch is still pushed).
 - M9 internal calls: `messages(run_id, types, wait_s)` (`GET messages?types=info,pause&wait=`, ≤ 30 s long poll;
   delivers), `settle_message(run_id, id, applied, note)` (`POST messages/{mid}`), `set_paused(run_id, paused)`
-  (`POST pause`), `next_run(run_id, wait_s) -> id` (`POST next`: only the token of a `DONE` run, which then moves to
-  the claimed run), and `finish_run` with `CANCELLED`.
+  (`POST pause`), `next_run(run_id, wait_s) -> id` (`POST next`: only the token of a run that ended `DONE` within
+  `SDLC_WORKER_IDLE_S`, 409 when idle reuse is off; the token then moves to the claimed run), and `finish_run` with
+  `CANCELLED`.
 - M9 public API: `GET /api/work-items/{id}` (branch, PR, jobs with run ids), `POST /api/work-items/{id}/jobs`
   (`{request_text, entry_stage}`; 409 while a job is queued), `GET` and `POST /api/work-items/{id}/messages`
   (`{type, body}`; a body is required for `info` and `instruction`); `RunOut.job_kind`.
@@ -679,8 +685,8 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
   rebase in V1. The PR keeps the first job's title and gets a section per job. Only one job of a work item may be
   queued at a time.
 - 2026-12-01 (M9): mailbox messages are delivered at stage boundaries (and after the pre-PR approval, before the
-  push); `info` also reaches a running agent between turns through `conversation.pause()` and `send_message`. Every
-  delivered message is settled applied or rejected while the run is still live. Messages are untrusted text: they go
+  push); `info` also reaches a running agent between turns through `conversation.pause()` and `send_message`. The
+  worker settles what it holds before it ends the run; the control plane rejects whatever is left when a run ends. Messages are untrusted text: they go
   into marked feedback sections or user messages, never into the system message.
 - 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
   container runs one run, because it mounts only that run's directory.
