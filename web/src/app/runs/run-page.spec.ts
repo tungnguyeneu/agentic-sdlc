@@ -124,15 +124,35 @@ describe('RunPage', () => {
     const fixture = await renderFixture(run());
     const page = fixture.componentInstance;
     const el = fixture.nativeElement as HTMLElement;
-    expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(true);
+    const follow = () => (el.querySelector('#follow') as HTMLInputElement).checked;
+    expect(follow()).toBe(true);
+    el.querySelector('.logs')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
     page.onScroll({ scrollTop: 0, clientHeight: 100, scrollHeight: 500 } as HTMLElement);
     fixture.detectChanges();
     await fixture.whenStable();
-    expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(false);
+    expect(follow()).toBe(false);
     page.onScroll({ scrollTop: 400, clientHeight: 100, scrollHeight: 500 } as HTMLElement);
     fixture.detectChanges();
     await fixture.whenStable();
+    expect(follow()).toBe(true);
+  });
+
+  it('keeps following when the page scrolls the log itself', async () => {
+    const fixture = await renderFixture(run());
+    const el = fixture.nativeElement as HTMLElement;
+    // A new line arrived after the box scrolled: no user input, so the box is just one line short of the bottom.
+    fixture.componentInstance.onScroll({ scrollTop: 380, clientHeight: 100, scrollHeight: 500 } as HTMLElement);
+    fixture.detectChanges();
+    await fixture.whenStable();
     expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps durations moving while the run is live', async () => {
+    const fixture = await renderFixture(run({ started_at: '2026-12-01T10:00:00Z', ended_at: null }));
+    fixture.componentInstance.now.set(new Date('2026-12-01T10:14:30Z'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.meta')?.textContent).toContain('14 min');
   });
 
   it('shows the launcher', async () => {

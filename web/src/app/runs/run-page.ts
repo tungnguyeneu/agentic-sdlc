@@ -1,5 +1,16 @@
 import { DatePipe, DecimalPipe } from '@angular/common';
-import { Component, DestroyRef, OnInit, computed, inject, input, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  OnInit,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { ConfirmationService } from 'primeng/api';
@@ -8,9 +19,10 @@ import { ConfirmDialog } from 'primeng/confirmdialog';
 import { Dialog } from 'primeng/dialog';
 import { TableModule } from 'primeng/table';
 import { Tag } from 'primeng/tag';
+import { interval } from 'rxjs';
 
 import { ApiService, apiError } from '../api/api.service';
-import { ArtifactOut, CANCELLABLE, LogLine, PIPELINE, RunOut, Stage } from '../api/models';
+import { ArtifactOut, CANCELLABLE, ENDED, LogLine, PIPELINE, RunOut, Stage } from '../api/models';
 import { RUN_EVENTS } from '../api/run-events';
 import { ArtifactViewer } from '../shared/artifact-viewer';
 import { StepState, elapsed, pipelineSteps, runTitle } from '../shared/run-view';
@@ -20,6 +32,10 @@ import { MailboxPanel } from './mailbox-panel';
 import { timelineRows } from './timeline';
 
 export const MAX_LOG_LINES = 5000;
+/** How often the durations of a live run move on. */
+const CLOCK_MS = 15_000;
+/** How long after a wheel, touch, click or key in the log box a scroll counts as the user's. */
+const USER_SCROLL_MS = 1500;
 
 const STATE_LABELS: Record<StepState, string> = {
   passed: 'passed',
@@ -141,7 +157,8 @@ const STATE_LABELS: Record<StepState, string> = {
               <label class="follow"><input id="follow" type="checkbox" [checked]="follow()"
                      (change)="setFollow($any($event.target).checked)" /> Follow</label>
             </div>
-            <div class="logs" #logBox (scroll)="onScroll(logBox)">
+            <div class="logs" #logBox tabindex="0" aria-label="Log lines" (scroll)="onScroll(logBox)" (wheel)="userInput()"
+                 (touchmove)="userInput()" (mousedown)="userInput()" (keydown)="userInput()">
               @for (line of visibleLogs(); track line.id) {
                 <div class="line" [class]="'line ' + line.level">
                   <span class="ts">{{ line.ts | date: 'HH:mm:ss' }}</span>
@@ -251,12 +268,12 @@ export class RunPage implements OnInit {
   readonly rows = computed(() => timelineRows(this.run()?.stages ?? []));
   readonly steps = computed(() => {
     const r = this.run();
-    return r ? pipelineSteps(r) : [];
+    return r ? pipelineSteps(r, this.now()) : [];
   });
   readonly title = computed(() => runTitle(this.run()?.request_text ?? ''));
   readonly duration = computed(() => {
     const r = this.run();
-    return r ? elapsed(r.started_at ?? r.created_at, r.ended_at) : '';
+    return r ? elapsed(r.started_at ?? r.created_at, r.ended_at, this.now()) : '';
   });
   readonly stateLabels = STATE_LABELS;
   /** `all`, `warnings`, or a stage name. */
@@ -286,16 +303,39 @@ export class RunPage implements OnInit {
   /** Counts run events other than log lines: the mailbox reloads on each. */
   readonly runEvents = signal(0);
   readonly severity = statusSeverity;
+  /** The clock the durations read; ticks while the run is live. */
+  readonly now = signal(new Date());
+
+  private readonly logBox = viewChild<ElementRef<HTMLElement>>('logBox');
+  /** When the user last touched the log box: only their scrolling turns Follow off, never the page's own. */
+  private lastUserInput = 0;
+
+  constructor() {
+    // After the new lines are rendered, keep the box at the bottom while Follow is on.
+    afterRenderEffect(() => {
+      this.visibleLogs();
+      const box = this.logBox()?.nativeElement;
+      if (box && this.follow()) {
+        box.scrollTop = box.scrollHeight;
+      }
+    });
+  }
 
   ngOnInit(): void {
     const runId = Number(this.id());
     this.reload(runId);
+    interval(CLOCK_MS)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (!ENDED.includes(this.run()?.status ?? 'DONE')) {
+          this.now.set(new Date());
+        }
+      });
     this.events(runId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((event) => {
         if (event.kind === 'log') {
           this.logs.update((lines) => [...lines, event.line].slice(-MAX_LOG_LINES));
-          this.scrollSoon();
         } else {
           this.reload(runId);
           this.runEvents.update((n) => n + 1);
@@ -336,27 +376,21 @@ export class RunPage implements OnInit {
     return f === 'all' ? 'All' : f === 'warnings' ? 'Warnings' : f;
   }
 
-  /** Scrolling up stops following new lines; scrolling back to the bottom resumes. */
+  userInput(): void {
+    this.lastUserInput = Date.now();
+  }
+
+  /** The user scrolling up stops following new lines; reaching the bottom again resumes. A scroll the page makes
+   * itself (to the bottom, just before a new line renders) never turns Follow off. */
   onScroll(box: HTMLElement): void {
-    this.follow.set(box.scrollTop + box.clientHeight >= box.scrollHeight - 8);
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 8) {
+      this.follow.set(true);
+    } else if (Date.now() - this.lastUserInput < USER_SCROLL_MS) {
+      this.follow.set(false);
+    }
   }
 
   setFollow(on: boolean): void {
     this.follow.set(on);
-    if (on) {
-      this.scrollSoon();
-    }
-  }
-
-  private scrollSoon(): void {
-    if (!this.follow()) {
-      return;
-    }
-    queueMicrotask(() => {
-      const box = document.querySelector('.logs');
-      if (box) {
-        box.scrollTop = box.scrollHeight;
-      }
-    });
   }
 }

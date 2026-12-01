@@ -48,6 +48,15 @@ test('M6 scenario from the browser', async ({ page }) => {
 
   // 3. The inbox badge counts the plan approval; request changes with re-entry plan.
   await expect(page.locator('p-badge')).toHaveText('1');
+
+  // 3a. Phone width (320 px): the Overview lists it and fits without sideways scrolling.
+  const runUrl = page.url();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/');
+  await expect(page.locator('.need')).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(runUrl);
   await openPendingApproval(page, 'Plan approval');
   await expect(page.locator('#re-plan')).toBeChecked();
   await page.locator('#comment').fill('again');

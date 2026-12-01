@@ -2,10 +2,11 @@ import { Component, computed, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { Tag } from 'primeng/tag';
-import { catchError, forkJoin, interval, map, of, startWith, switchMap } from 'rxjs';
+import { catchError, exhaustMap, forkJoin, interval, of, scan, startWith } from 'rxjs';
 
 import { ApiService } from '../api/api.service';
 import { ApprovalOut, ENDED, RepositoryOut, RequestKind, RunOut, RunStatus } from '../api/models';
+
 import { KIND_LABELS } from '../approvals/approval-page';
 import { statusSeverity } from '../shared/status';
 import { elapsed, pipelineSteps, runTitle } from '../shared/run-view';
@@ -24,10 +25,26 @@ const SUMMARY_MAX = 240;
 const FINISHED_MAX = 8;
 
 interface Snapshot {
-  approvals: ApprovalOut[];
-  runs: RunOut[];
-  repos: RepositoryOut[];
+  approvals: ApprovalOut[] | null; // null: never loaded
+  runs: RunOut[] | null;
+  repos: RepositoryOut[] | null;
+  failed: string[]; // what the last refresh could not load
 }
+
+const EMPTY: Snapshot = { approvals: null, runs: null, repos: null, failed: [] };
+
+/** A refresh keeps the last good data of a call that failed and says which calls failed. */
+function merge(previous: Snapshot, next: Omit<Snapshot, 'failed'>): Snapshot {
+  const failed = (['approvals', 'runs', 'repos'] as const).filter((k) => next[k] === null);
+  return {
+    approvals: next.approvals ?? previous.approvals,
+    runs: next.runs ?? previous.runs,
+    repos: next.repos ?? previous.repos,
+    failed: failed.map((k) => FAILED_LABELS[k]),
+  };
+}
+
+const FAILED_LABELS = { approvals: 'the pending approvals', runs: 'the runs', repos: 'the repositories' };
 
 /** "AWAITING_APPROVAL" -> "Awaiting approval". */
 export function statusLabel(status: RunStatus): string {
@@ -50,9 +67,16 @@ function firstLine(text: string | null): string {
         <span class="muted">{{ needs().length }} need you · {{ active().length }} active</span>
       </div>
 
+      @if (failed().length) {
+        <p class="refresh-error" role="alert">Could not load {{ failed().join(', ') }}; retrying every few seconds.</p>
+      }
       <section aria-labelledby="needs-h" class="section">
         <h2 id="needs-h">Needs you</h2>
-        @if (needs().length) {
+        @if (!loaded()) {
+          <p class="empty card">Loading…</p>
+        } @else if (!approvalsLoaded()) {
+          <p class="empty card error">Could not load the pending approvals.</p>
+        } @else if (needs().length) {
           <div class="needs">
             @for (n of needs(); track n.id) {
               <div class="need card">
@@ -150,7 +174,9 @@ function firstLine(text: string | null): string {
   styles: `
     .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
     .section { display: flex; flex-direction: column; gap: 12px; }
-    .needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+    .needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+    .refresh-error { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--sdlc-fail-bg);
+                     color: var(--sdlc-fail-text); }
     .need { border-color: var(--sdlc-wait-border); display: flex; flex-direction: column; gap: 8px; }
     .need-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
     .kind { background: var(--sdlc-wait-bg); color: var(--sdlc-wait-text); border-radius: 6px; padding: 2px 8px;
@@ -196,20 +222,28 @@ function firstLine(text: string | null): string {
 })
 export class Overview {
   private readonly api = inject(ApiService);
-  private readonly data = toSignal(
+  private readonly snapshot = toSignal(
     interval(INBOX_POLL_MS).pipe(
       startWith(0),
-      switchMap(() =>
+      // A refresh slower than the interval finishes before the next one starts.
+      exhaustMap(() =>
         forkJoin({
-          approvals: this.api.approvals('pending').pipe(catchError(() => of([] as ApprovalOut[]))),
-          runs: this.api.runs().pipe(catchError(() => of([] as RunOut[]))),
-          repos: this.api.repositories().pipe(catchError(() => of([] as RepositoryOut[]))),
+          approvals: this.api.approvals('pending').pipe(catchError(() => of(null))),
+          runs: this.api.runs().pipe(catchError(() => of(null))),
+          repos: this.api.repositories().pipe(catchError(() => of(null))),
         }),
       ),
-      map((snapshot): Snapshot => snapshot),
+      scan(merge, EMPTY),
     ),
-    { initialValue: { approvals: [], runs: [], repos: [] } as Snapshot },
+    { initialValue: EMPTY },
   );
+  private readonly data = computed(() => {
+    const s = this.snapshot();
+    return { approvals: s.approvals ?? [], runs: s.runs ?? [], repos: s.repos ?? [] };
+  });
+  readonly loaded = computed(() => this.snapshot() !== EMPTY);
+  readonly approvalsLoaded = computed(() => this.snapshot().approvals !== null);
+  readonly failed = computed(() => this.snapshot().failed);
 
   readonly needs = computed(() => {
     const { approvals, runs } = this.data();

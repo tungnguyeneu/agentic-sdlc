@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { ApiService } from '../api/api.service';
 import { ApprovalOut, RepositoryOut, RunOut } from '../api/models';
@@ -151,6 +151,31 @@ describe('Overview', () => {
     expect(repos[0].textContent).toContain('standard');
     const start = [...repos[0].querySelectorAll('a')].find((a) => a.textContent?.includes('Start run'));
     expect(start?.getAttribute('href')).toBe('/runs/new?repo=2');
+  });
+
+  it('says when what needs you could not be loaded, instead of an empty inbox', async () => {
+    TestBed.configureTestingModule({
+      imports: [Overview],
+      providers: [
+        provideRouter([]),
+        {
+          provide: ApiService,
+          useValue: {
+            approvals: () => throwError(() => new Error('down')),
+            runs: () => of(RUNS),
+            repositories: () => of([repo]),
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(Overview);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).not.toContain('Nothing waits for you.');
+    expect(text).toContain('Could not load the pending approvals');
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('a.active-run').length).toBe(2);
   });
 
   it('shows empty states', async () => {
