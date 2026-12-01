@@ -24,7 +24,11 @@ class Settings(BaseSettings):
     git_username: str = "sdlc-bot"  # the user the push token belongs to
     git_token_file: Path | None = None  # worker: the bot's push token lives in this file
     git_api_token_file: Path | None = None  # control plane only: PR creation; None: no PR is opened
-    approval_expiry_h: float = Field(24, gt=0)  # a pending human request parks the run after this many hours
+    approval_expiry_h: float = Field(24, gt=0)
+    # The built UI (`cd web && npx ng build`); not served while it has no index.html.
+    web_dir: Path | None = (
+        Path(__file__).resolve().parents[2] / "web" / "dist" / "web" / "browser"
+    )  # a pending human request parks the run after this many hours
     java_home: Path | None = None  # JDK for gate commands; None: the JDK on PATH
     build_timeout_s: float = 1800
     llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset
@@ -48,6 +52,7 @@ class Settings(BaseSettings):
         "sonar_token_file",
         "git_token_file",
         "git_api_token_file",
+        "web_dir",
         mode="before",
     )
     @classmethod
