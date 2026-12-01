@@ -335,6 +335,8 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
     - `resume` without a pause and a `pause` while paused are rejected;
     - `cancel` settles the rest of its batch rejected, resets to the checkpoint and ends the run `CANCELLED`.
     - `pause`, `resume` and `cancel` are refused (409) when no run of the work item is active or queued.
+    - The run page's Cancel on a `PAUSED` run posts a `cancel` message (`POST /api/runs/{id}/cancel` does not take
+      paused runs: the paused worker ends the run itself).
 
     Notes no agent stage saw are rejected before the run ends. Whatever way a run ends (worker, sweep, crash, API),
     the control plane rejects the messages it still holds and the work item's pending `pause`/`resume`/`cancel`. Applied `info` and `instruction` texts are listed in

@@ -150,7 +150,11 @@ export class RunPage implements OnInit {
   readonly viewing = signal<ArtifactOut | null>(null);
   readonly message = signal('');
   readonly rows = computed(() => timelineRows(this.run()?.stages ?? []));
-  readonly cancellable = computed(() => CANCELLABLE.includes(this.run()?.status ?? 'DONE'));
+  // A paused run is cancelled through its work item's mailbox: the paused worker settles its messages and stops.
+  readonly cancellable = computed(() => {
+    const status = this.run()?.status ?? 'DONE';
+    return CANCELLABLE.includes(status) || status === 'PAUSED';
+  });
   readonly followUpAllowed = computed(() => ['DONE', 'FAILED'].includes(this.run()?.status ?? ''));
   /** Counts run events other than log lines: the mailbox reloads on each. */
   readonly runEvents = signal(0);
@@ -184,13 +188,21 @@ export class RunPage implements OnInit {
 
   cancel(): void {
     const runId = Number(this.id());
+    const current = this.run();
     this.confirm.confirm({
       message: 'Cancel this run? A waiting worker stops.',
-      accept: () =>
+      accept: () => {
+        if (current?.status === 'PAUSED') {
+          this.api.postMessage(current.work_item_id, { type: 'cancel', body: '' }).subscribe({
+            error: (e: unknown) => this.message.set(apiError(e)),
+          });
+          return;
+        }
         this.api.cancelRun(runId).subscribe({
           next: (r) => this.run.set(r),
           error: (e: unknown) => this.message.set(apiError(e)),
-        }),
+        });
+      },
     });
   }
 

@@ -79,6 +79,48 @@ describe('RunPage', () => {
     expect((await render(run({ status: 'RUNNING' }))).querySelector('.cancel')).toBeNull();
   });
 
+  it('cancels a paused run through the mailbox, so the paused worker stops cleanly', async () => {
+    const posted: unknown[] = [];
+    const cancelRun = vi.fn(() => of(run()));
+    TestBed.configureTestingModule({
+      imports: [RunPage],
+      providers: [
+        provideRouter([]),
+        MessageService,
+        ConfirmationService,
+        {
+          provide: ApiService,
+          useValue: {
+            run: () => of(run({ status: 'PAUSED', work_item_id: 9 })),
+            artifacts: () => of([]),
+            cancelRun,
+            messages: () => of([]),
+            postMessage: (id: number, body: unknown) => {
+              posted.push([id, body]);
+              return of({});
+            },
+          },
+        },
+        { provide: RUN_EVENTS, useValue: () => of() },
+      ],
+    });
+    const confirm = TestBed.inject(ConfirmationService);
+    vi.spyOn(confirm, 'confirm').mockImplementation((c) => {
+      c.accept?.();
+      return confirm;
+    });
+    const fixture = TestBed.createComponent(RunPage);
+    fixture.componentRef.setInput('id', '5');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const button = (fixture.nativeElement as HTMLElement).querySelector('.cancel button') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    button.click();
+    expect(posted).toEqual([[9, { type: 'cancel', body: '' }]]);
+    expect(cancelRun).not.toHaveBeenCalled();
+  });
+
   it('links the work item and offers a follow-up only when the run ended DONE or FAILED', async () => {
     const el = await render(run({ status: 'DONE' }));
     expect(el.querySelector('a.work-item-link')?.getAttribute('href')).toBe('/work-items/5');
