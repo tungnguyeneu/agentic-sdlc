@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "dev" / "gitea_setup.py"
 
 
@@ -32,3 +34,15 @@ def test_plan_actions_idempotent() -> None:
     assert "push_sample" in m.plan_actions(empty_repo)
     tokens_on_disk = dataclasses.replace(nothing, bot_token_file=True, api_token_file=True)
     assert not {"bot_token", "api_token"} & set(m.plan_actions(tokens_on_disk))
+
+
+def test_push_env_ignores_user_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user credential helper must never see (and store) the admin password the askpass script hands to git."""
+    m = _load()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "user.gitconfig"))
+    env = m.push_env(tmp_path / "state")
+    assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["HOME"] == str(tmp_path / "state")
+    assert env["SDLC_GIT_TOKEN_FILE"] == str(m.ADMIN_PASSWORD_FILE)
+    assert Path(env["GIT_ASKPASS"]).parent == tmp_path / "state"

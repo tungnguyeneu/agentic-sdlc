@@ -158,18 +158,34 @@ def create_admin() -> None:
     _write_secret(ADMIN_PASSWORD_FILE, match.group(1))
 
 
-def push_sample(base_url: str) -> None:
+def push_env(state: Path) -> dict[str, str]:
+    """Git's environment for the sample push: no user or system git config (a credential helper there would store
+    the password askpass hands over), HOME in a throwaway directory, the admin password read from its file."""
     from app.workspace.askpass import write_askpass
+    from app.workspace.gitcmd import git_env
 
+    return git_env(
+        state,
+        {
+            "GIT_ASKPASS": str(write_askpass(state)),
+            "SDLC_GIT_USERNAME": ADMIN,
+            "SDLC_GIT_TOKEN_FILE": str(ADMIN_PASSWORD_FILE),
+        },
+    )
+
+
+def push_sample(base_url: str) -> None:
     archive = subprocess.run(["git", "archive", "HEAD", SAMPLE], cwd=ROOT, capture_output=True, check=True).stdout
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "repo"
         state = Path(tmp) / "state"
+        state.mkdir()
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(Path(tmp) / "src", filter="data")
         (Path(tmp) / "src" / SAMPLE).rename(work)
+        env = push_env(state)
 
-        def git(*args: str, env: dict[str, str] | None = None) -> None:
+        def git(*args: str) -> None:
             subprocess.run(
                 ["git", "-c", "core.hooksPath=/dev/null", *args], cwd=work, env=env, check=True, capture_output=True
             )
@@ -177,14 +193,7 @@ def push_sample(base_url: str) -> None:
         git("init", "--quiet", "-b", "main")
         git("add", "-A")
         git("-c", f"user.name={ADMIN}", "-c", f"user.email={ADMIN}@localhost", "commit", "--quiet", "-m", "sample")
-        env = {
-            **os.environ,
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ASKPASS": str(write_askpass(state)),
-            "SDLC_GIT_USERNAME": ADMIN,
-            "SDLC_GIT_TOKEN_FILE": str(ADMIN_PASSWORD_FILE),
-        }
-        git("push", "--quiet", "--", f"{base_url}/{ORG}/{REPO}.git", "HEAD:refs/heads/main", env=env)
+        git("push", "--quiet", "--", f"{base_url}/{ORG}/{REPO}.git", "HEAD:refs/heads/main")
 
 
 def _create_token(base_url: str, user: str, password: str, name: str, target: Path) -> None:
