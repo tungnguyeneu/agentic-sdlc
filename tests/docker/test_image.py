@@ -31,3 +31,30 @@ def test_image_has_no_secrets_or_docker(worker_image: str) -> None:
     lines = probe.stdout.splitlines()
     assert lines[:3] == ["no-docker", "no-env", "0"], probe.stdout
     assert not [line for line in lines if line.startswith("SDLC_") and ("KEY" in line or "TOKEN=" in line)]
+
+
+def test_binaries_run_from_tmp_with_the_launcher_options(worker_image: str) -> None:
+    import subprocess
+
+    from app.launcher.docker import TMPFS
+
+    probe = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "--read-only",
+            "--tmpfs",
+            TMPFS,
+            worker_image,
+            "sh",
+            "-c",
+            'printf "#!/bin/sh\\necho ran\\n" > /tmp/x.sh && chmod +x /tmp/x.sh && /tmp/x.sh',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert probe.stdout.strip() == "ran", probe.stderr

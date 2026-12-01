@@ -27,7 +27,8 @@ from app.stacks.registry import get_pack
 logger = logging.getLogger(__name__)
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 CONTAINER_WORK = "/work"
-JAVA_HOME = "/opt/java/openjdk"
+# exec: JVM native libraries and the Sonar scanner's runtimes are unpacked to and run from /tmp (HOME is there too).
+TMPFS = "/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777"
 # Secret files the worker may read, by mount name. The Git API token (PR creation) is control-plane only: never here.
 WORKER_SECRETS = {
     "llm_api_key": ("llm_api_key_file", "SDLC_LLM_API_KEY_FILE"),
@@ -83,9 +84,10 @@ def docker_run_argv(
         f"agentic-sdlc.run={run_id}",
         "--user",
         f"{uid}:{gid}",
+        "--init",
         "--read-only",
         "--tmpfs",
-        "/tmp:rw,size=1g,mode=1777",
+        TMPFS,
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -112,7 +114,6 @@ def docker_run_argv(
         "SDLC_CONTROL_PLANE_URL": settings.control_plane_url,
         "SDLC_WORK_DIR": CONTAINER_WORK,
         "SDLC_RUN_TOKEN_FILE": "/run/secrets/run_token",
-        "SDLC_JAVA_HOME": JAVA_HOME,
         "HOME": "/tmp/home",
     }
     for name in PASSED_SETTINGS:
@@ -169,6 +170,12 @@ class DockerLauncher:
             kwargs["timeout"] = timeout
         return self._run([self._settings.docker_bin, *args], **kwargs)
 
+    def _docker_quietly(self, *args: str) -> None:
+        try:
+            self._docker(*args)
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning("docker %s failed", args[0])
+
     def launch(self, run_id: int) -> None:
         work = self._settings.work_dir
         with session_scope(self._factory) as s:
@@ -196,7 +203,12 @@ class DockerLauncher:
             uid=self._uid,
             gid=self._gid,
         )
-        result = self._run(argv, capture_output=True, text=True, check=False, timeout=120)
+        try:
+            result = self._run(argv, capture_output=True, text=True, check=False, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            shutil.rmtree(secrets_dir, ignore_errors=True)
+            self._docker_quietly("rm", "-f", container_name(run_id))  # a container that started late
+            raise RuntimeError(f"docker run failed: {type(exc).__name__}") from exc
         if result.returncode != 0:
             shutil.rmtree(secrets_dir, ignore_errors=True)
             raise RuntimeError(f"docker run failed (exit {result.returncode}): {result.stderr.strip()[-500:]}")

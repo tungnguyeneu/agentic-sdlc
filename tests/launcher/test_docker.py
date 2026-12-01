@@ -221,3 +221,39 @@ def test_create_app_picks_docker_launcher(
     )
     with TestClient(create_app(settings, session_factory)) as client:
         assert isinstance(client.app.state.launcher, DockerLauncher)  # type: ignore[attr-defined]
+
+
+def test_tmp_is_exec_and_pid1_is_init(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """JVM native libraries and the Sonar scanner's runtimes run from /tmp; PID 1 must forward SIGTERM."""
+    from app.launcher.docker import TMPFS
+
+    docker = FakeDocker()
+    launcher, _ = _launch(session_factory, tmp_path, docker)
+    argv = _run_argv(docker)
+    assert "--init" in argv
+    assert argv[argv.index("--tmpfs") + 1] == TMPFS
+    assert "exec" in TMPFS.split(":", 1)[1].split(",")
+    launcher.wait_idle(5)
+
+
+def test_no_stack_specific_paths_in_the_launcher(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """Rule 9: the Java image sets its own JAVA_HOME; core code names no stack's tools or paths."""
+    docker = FakeDocker()
+    launcher, _ = _launch(session_factory, tmp_path, docker)
+    assert "java" not in " ".join(a for a in _run_argv(docker) if a.startswith(("SDLC_", "JAVA")))
+    launcher.wait_idle(5)
+
+
+def test_missing_docker_cli_cleans_up(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    def missing(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker")
+
+    rid = claimed_run(session_factory, "http://localhost:3000/sdlc/r.git")
+    launcher = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=missing, uid=1000, gid=1000)
+    try:
+        launcher.launch(rid)
+    except RuntimeError as exc:
+        assert "docker run failed" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+    assert not (tmp_path / "work" / "secrets" / str(rid)).exists()
