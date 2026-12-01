@@ -322,7 +322,8 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
     branch fails the job at setup.
   - **PR per job:** the control plane stores each job's PR title and text (`job.pr_title`, `job.pr_section`). The
     PR keeps the first job's title. With two jobs or more the body is `# Job <n> (<kind>)` sections joined by `---`,
-    capped at 60,000 characters (the oldest sections are cut first). One job: the body as the worker wrote it.
+    capped at 60,000 characters (the oldest sections are cut first). One job: the body as the worker wrote it. A
+    `DONE` job from before M9 has no stored section: it gets its latest `pr.md` artifact's text.
   - **Mailbox at stage boundaries:** before every stage, and once more after the pre-PR approval and before the
     push, the worker delivers every pending message, oldest first:
     - `info` becomes a `## Notes from humans` feedback section for the next agent stage (Plan, Tests, Implement,

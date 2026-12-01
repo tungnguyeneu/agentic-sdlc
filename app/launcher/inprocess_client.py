@@ -213,6 +213,9 @@ class InProcessControlPlaneClient:
             this.pr_title = title[:200]
             this.pr_section = body
             jobs = list(s.scalars(select(Job).where(Job.work_item_id == this.work_item_id).order_by(Job.id)))
+            for earlier in jobs:
+                if earlier is not this and earlier.pr_section is None and earlier.status == RunStatus.DONE:
+                    self._recover_section(s, earlier)
             title = next((j.pr_title for j in jobs if j.pr_title), title)  # the first job's title stays
             body = compose_pr_body(
                 [(n, j.kind, j.pr_section) for n, j in enumerate(jobs, 1) if j.pr_section is not None]
@@ -228,6 +231,29 @@ class InProcessControlPlaneClient:
         with session_scope(self._factory) as s:
             RunService(s).record_pr(run_id, number=pr.number, url=pr.url, actor=WORKER)
         return pr.url
+
+    def _recover_section(self, s: Session, job: Job) -> None:
+        """A job that finished before PR sections were stored (M9): its section is the latest pr.md it wrote."""
+        artifact = s.scalar(
+            select(Artifact)
+            .join(Run, Artifact.run_id == Run.id)
+            .where(Run.job_id == job.id, Artifact.name == "pr.md")
+            .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+            .limit(1)
+        )
+        if artifact is None:
+            return
+        path = Path(artifact.storage_ref).resolve()
+        if not path.is_relative_to(self._artifact_dir.resolve()) or not path.is_file():
+            return
+        with path.open("rb") as f:
+            text = f.read(MAX_PR_BODY_CHARS * 4).decode("utf-8", errors="replace")
+        heading, _, body = text.partition("\n\n")
+        if heading.startswith("# "):
+            job.pr_title = job.pr_title or heading[2:].strip()[:200]
+            job.pr_section = body
+        else:
+            job.pr_section = text
 
     def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
         deadline = time.monotonic() + wait_s

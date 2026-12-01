@@ -454,6 +454,36 @@ def test_open_pr_composes_job_sections(session_factory: sessionmaker[Session]) -
         assert s.get(Job, RunService(s).get_run(first).job_id).pr_section == "first section"  # type: ignore[union-attr]
 
 
+def test_open_pr_keeps_the_text_of_a_pr_opened_before_job_sections(
+    session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """A PR opened before M9 has no stored job section: its text comes from that job's latest pr.md artifact."""
+    from app.db.models import Job
+
+    scm = _FakeScm()
+    first, _ = _two_jobs(session_factory)
+    client = InProcessControlPlaneClient(
+        session_factory, artifact_dir=tmp_path / "artifacts", scm=lambda: scm, git_base_url="http://localhost:3000/"
+    )
+    client.put_artifact(first, "pr.md", b"# Old title\n\nan older draft")
+    client.put_artifact(first, "pr.md", b"# Add greeting\n\nfirst section")
+    with session_scope(session_factory) as s:
+        RunService(s).record_pr(first, number=7, url="http://localhost:3000/sdlc/s/pulls/7", actor="worker")
+    client.finish_run(first, RunStatus.DONE)
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        wi = service.get_run(first).job.work_item_id
+        second = service.create_follow_up(wi, request_text="more", actor="me").id
+        service.transition(second, RunStatus.RUNNING, actor="system")
+    client.open_pr(second, title="Add farewell", body="second section")
+    title, body = scm.calls[-1][3:]
+    assert title == "Add greeting"
+    assert body == "# Job 1 (initial)\n\nfirst section\n\n---\n\n# Job 2 (follow_up)\n\nsecond section"
+    with session_scope(session_factory) as s:
+        job = s.get(Job, RunService(s).get_run(first).job_id)
+        assert job is not None and (job.pr_title, job.pr_section) == ("Add greeting", "first section")
+
+
 def test_pr_body_cap_keeps_newest(session_factory: sessionmaker[Session]) -> None:
     scm = _FakeScm()
     first, _ = _two_jobs(session_factory)
