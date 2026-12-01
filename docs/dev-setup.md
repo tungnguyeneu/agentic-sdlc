@@ -215,7 +215,7 @@ run after `SDLC_APPROVAL_EXPIRY_H` hours.
 | M5 | review agent + Sonar gate (no open issues on changed lines) | `sonarqube` |
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
 | M7 | the M6 scenario driven from the browser (`cd web && npx ng test --watch=false && npm run e2e`) | Node 22.22+, Chromium from `npx playwright install chromium` |
-| M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |
+| M8 | same run with the worker in a container, secrets as files (`SDLC_DOCKER_TESTS=1 SDLC_GITEA_TESTS=1 uv run pytest -m docker`) | Docker, `worker-java` image |
 | M9 | follow-up job and mailbox message on the same PR | as M8 |
 
 Watch LLM cost from M4 on: the platform records tokens per stage; also check the provider dashboard.
@@ -223,14 +223,32 @@ Watch LLM cost from M4 on: the platform records tokens per stage; also check the
 ## 7. Worker containers (M8)
 
 ```bash
-docker build --target worker-java -t agentic-sdlc-worker-java .
+docker build --target worker-java -t agentic-sdlc-worker-java:dev .
+SDLC_LAUNCHER=docker uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100
 ```
-- `DockerLauncher` runs in the control plane on the host and uses the host's Docker socket. Never mount the socket into
-  a worker container.
-- Workers join an internal Compose network with Gitea and SonarQube. Internet access goes through an allowlist proxy
-  container (e.g. tinyproxy or squid) for the LLM provider and package registries only.
-- Build caches: one Docker volume per repository (`gradle-cache-<repo>`).
-- Check that no secret appears in `docker inspect <worker>` (environment) or in the run logs.
+- `DockerLauncher` runs on the host and calls the Docker CLI. It never mounts the Docker socket into a worker.
+- One container per run, named `sdlc-run-<id>`:
+  - your uid and gid, a read-only root, `/tmp` on tmpfs, `--cap-drop ALL`, `no-new-privileges`;
+  - limits from `SDLC_WORKER_PIDS`, `SDLC_WORKER_CPUS` and `SDLC_WORKER_MEMORY`.
+- **Mounts:**
+  - the run's directory (`<work dir>/runs/<id>`), so the workspace stays on the host for inspection;
+  - the repository's build cache (`<work dir>/cache/<key>`, shared with in-process runs) and `<work dir>/sonar-locks`;
+  - read-only secret files under `/run/secrets/`: the LLM key, the Sonar token, the bot's Git token and the
+    run-scoped token for the internal API (`/internal/runs/<id>/...`). The Git API token for PRs stays on the host.
+- **Network:** `--network host` (`SDLC_DOCKER_NETWORK`). The worker reaches the control plane on
+  `127.0.0.1:8100` (`SDLC_CONTROL_PLANE_URL`), Gitea on `localhost:3000` and Sonar on `127.0.0.1:9000`. That is
+  weaker isolation than a dedicated network; it is accepted for the PoC.
+- **Deferred (not built in M8):**
+  - the egress allowlist proxy;
+  - a dedicated worker network;
+  - gVisor (`--runtime=runsc`).
+- **Check that no secret leaks:**
+  - `docker inspect sdlc-run-<id>`: the environment holds only paths such as `SDLC_LLM_API_KEY_FILE=/run/secrets/...`;
+  - `docker logs sdlc-run-<id>`;
+  - the run's logs in the UI: worker log lines are scanned and secret values replaced with `[redacted]`.
+
+  The end-to-end test checks all of this:
+  `SDLC_DOCKER_TESTS=1 SDLC_GITEA_TESTS=1 uv run pytest -m docker -s`.
 
 ## 8. Reset
 

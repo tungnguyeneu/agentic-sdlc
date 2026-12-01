@@ -35,6 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings(_env_file=None)
+    home = os.environ.get("HOME")
+    if home:
+        Path(home).mkdir(parents=True, exist_ok=True)  # on the /tmp tmpfs: the root filesystem is read-only
     if args.run_id <= 0 or settings.run_token_file is None:
         print("worker needs --run-id (or SDLC_RUN_ID) and SDLC_RUN_TOKEN_FILE", file=sys.stderr)
         return 2

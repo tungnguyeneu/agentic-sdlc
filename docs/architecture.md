@@ -33,7 +33,8 @@ External: LLM API/gateway, Git host (Gitea), local Sonar, package registry or mi
 - **Control plane** owns the database and all state transitions. It serves the built Angular UI (`web/`) at `/`
   with an SPA fallback; the UI uses only the public API and follows a run's logs over Server-Sent Events.
 - **Worker** executes one run. It has no DB access. It receives its per-run secrets as files.
-- **RunLauncher** implementations: `InProcessLauncher` (dev), `DockerLauncher` (V1), `K8sJobLauncher` (later).
+- **RunLauncher** implementations: `InProcessLauncher` (dev, the default), `DockerLauncher` (V1, `SDLC_LAUNCHER=docker`),
+  `K8sJobLauncher` (later).
   The launcher picks the worker image from the repository's stack pack.
 - `Workspace` interface (worker side): clone, run branch, checkpoint commit, reset, diff, push. After the PoC it
   splits into a sandbox-side `Workspace` and a runner-side trusted repository (§12.4).
@@ -349,6 +350,10 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
 - Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1), with a token read from a file.
 - `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
+- M8 internal API as built: `/internal/runs/{id}/` + `job`, `stages/{stage}/start`, `stages/{stage}/finish`, `logs`
+  (≤ 500 lines), `heartbeat`, `artifacts/{name}` (PUT, ≤ 16 MB), `finish`, `human-requests` (POST) and
+  `human-requests/{rid}?wait=` (≤ 30 s), `pr`. Bearer run token (sha256 in `run.worker_token_hash`, issued at
+  launch); 401 without a valid token, 409 once the run has ended. The routes delegate to the in-process client.
 - M6 client calls: `request_human(run_id, request) -> id` (the approvals POST), `human_reply(run_id, id, wait_s)`
   (the inbox long-poll; in-process it polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
   (the PR call; no PR, and the API token is never sent, for a repository outside `SDLC_GIT_BASE_URL` or while
@@ -426,6 +431,9 @@ the sweeps treat it like the other waiting states; `ESCALATED → PARKED` when i
 - Non-root user, `--cpus/--memory` limits, PID limit, read-only root FS with writable `/workspace`, `/state`, `/tmp`
   and cache volumes, `--cap-drop=ALL`, `no-new-privileges`, dedicated network. Never mount the Docker socket.
 - One worker image per stack pack, all built on a shared base layer.
+- V1 dev (M8): workers run with `--network host`, so they reach the control plane, Gitea and Sonar on the host's
+  loopback without URL rewriting. A dedicated network, the egress allowlist and gVisor are deferred (user decision);
+  until then the worker can reach anything the host user can.
 - Egress allowlist (LLM gateway, Git host, local Sonar, the stack's package registry, control plane), enforced outside
   the container (host firewall or egress proxy; NetworkPolicy on Kubernetes).
 - Optional: run the container with gVisor (`--runtime=runsc`) when the host allows it; no code change. Measure the
@@ -621,3 +629,13 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
 - 2026-12-01 (M7): Monaco is loaded with `ngx-monaco-editor-v2` from the app's assets (`min/vs`), not bundled; the
   user approved the extra package. Gate details stay in stage summaries and feedback artifacts (no new
   `gate_result` writes).
+- 2026-12-01 (M8): workers in containers talk to the control plane only over the internal API with a run-scoped
+  token issued at launch (only its sha256 is stored). The routes delegate to the in-process client, so both
+  launchers share one implementation. The HTTP client batches log lines, redacts exact secret values (log text, run
+  errors) and retries only connection errors.
+- 2026-12-01 (M8): `DockerLauncher` uses the Docker CLI, not an SDK. Containers run as the host user, read-only, with
+  all capabilities dropped and limits. Secrets are read-only file mounts under `/run/secrets/`; the Git API token is
+  never mounted. Build caches are host directories per repository (a fresh named volume would be root-owned).
+- 2026-12-01 (M8): V1 dev workers use `--network host`; the egress allowlist, a dedicated network and gVisor are
+  deferred (user decision). One multi-stage `Dockerfile` (`base`, `worker-java`, `control-plane`); the stack pack
+  names its image (`agentic-sdlc-worker-java`).

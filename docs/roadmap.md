@@ -111,6 +111,11 @@ throwaway control plane (`cd web && npm run e2e`); the real Gitea PR stays cover
 
 Done when: the same end-to-end run works in a container and no secret appears in the container env or logs.
 
+Status (2026-12-01): built. The end-to-end test runs the sample repository on the dev Gitea in a worker container
+(real Gradle gates, a real PR) and checks `docker inspect`, `docker logs` and the stored run logs for secret values
+(`SDLC_DOCKER_TESTS=1 SDLC_GITEA_TESTS=1 uv run pytest -m docker`). Deferred by decision: the egress allowlist and
+proxy, a dedicated worker network (V1 dev uses `--network host`), gVisor.
+
 ## M9 — Work items, follow-up jobs, mailbox
 - Several jobs per work item, one active writer per branch, PR updated per job.
 - Mailbox (`info`, `instruction`, `pause`, `resume`, `cancel`) with delivery between stages and between agent turns.

@@ -29,7 +29,7 @@ Read before any work:
   non-sensitive repositories. The runner/sandbox design (§12.4) comes after the PoC; do not build it in V1.
 
 ## Commands
-Keep this list in sync with what exists. Not yet built: worker image (M8).
+Keep this list in sync with what exists.
 - `docker compose -f dev/compose.yaml up -d` — local Postgres, Gitea, SonarQube
 - `uv sync` — install dependencies (Python 3.12, from `.python-version`)
 - `uv run pytest` — tests (SQLite; the Postgres test is skipped)
@@ -60,7 +60,12 @@ Keep this list in sync with what exists. Not yet built: worker image (M8).
 - `cd web && npx ng test --watch=false` — UI unit tests (Vitest)
 - `cd web && npx playwright install chromium && npm run e2e` — the M6 scenario through the browser, against a
   throwaway control plane on `127.0.0.1:8199` (`dev/ui_e2e_server.py`; no LLM, no Sonar, no Gitea)
-- `docker build --target worker-java -t agentic-sdlc-worker-java .` — Java worker image
+- `docker build --target worker-java -t agentic-sdlc-worker-java:dev .` — Java worker image (multi-stage
+  `Dockerfile`: shared `base`, `worker-java`, `control-plane`)
+- `SDLC_LAUNCHER=docker uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100` — runs in hardened worker
+  containers (`DockerLauncher`, host network in V1 dev; image tag from `SDLC_WORKER_IMAGE_TAG`, default `dev`)
+- `SDLC_DOCKER_TESTS=1 uv run pytest -m "docker and not gitea"` — worker image checks (builds `:test`, ~1 min);
+  add `SDLC_GITEA_TESTS=1` and drop `and not gitea` for the end-to-end run in a container on the dev Gitea
 
 ## Non-negotiable rules
 1. **The worker never touches the database.** It talks to the control plane only through `ControlPlaneClient`
