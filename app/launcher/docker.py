@@ -152,6 +152,9 @@ class DockerLauncher:
     ) -> None:
         self._factory = session_factory
         self._settings = settings
+        if settings.worker_idle_s > 0:
+            # A container mounts only its first run's directory: a later run of the work item has nowhere to clone.
+            logger.warning("SDLC_WORKER_IDLE_S applies to in-process workers only; worker containers run one run")
         self._max_parallel = max_parallel
         self._run = run
         self._uid = os.getuid() if uid is None else uid

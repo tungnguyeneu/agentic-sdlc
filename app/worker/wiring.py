@@ -5,6 +5,7 @@ Used in-process by the control plane's launcher and in a container by `app.worke
 
 import functools
 import logging
+import time
 from collections.abc import Callable
 
 from app.core.settings import Settings
@@ -26,7 +27,46 @@ from app.worker.publish import Publisher
 from app.worker.workspaces import local_workspace_factory
 
 WorkerFn = Callable[[int, ControlPlaneClient], RunStatus]
+MAX_NEXT_WAIT_S = 30.0
 logger = logging.getLogger(__name__)
+
+
+def _client_for(client: ControlPlaneClient, run_id: int) -> ControlPlaneClient:
+    """The client for a run `next_run` claimed: the HTTP client is per run (same token); the in-process one is not."""
+    for_run = getattr(client, "for_run", None)
+    return for_run(run_id) if callable(for_run) else client
+
+
+def with_idle_reuse(run_one: WorkerFn, *, idle_s: float, clock: Callable[[], float] = time.monotonic) -> WorkerFn:
+    """After a run ends DONE, wait up to `idle_s` seconds for the next QUEUED run of the same work item and run it
+    (`next_run` claims it through `claim_run`: one writer per branch, never another work item). `idle_s <= 0`: off."""
+    if idle_s <= 0:
+        return run_one
+
+    def worker(run_id: int, client: ControlPlaneClient) -> RunStatus:
+        status = run_one(run_id, client)
+        while status is RunStatus.DONE:
+            deadline = clock() + idle_s
+            found: int | None = None
+            while found is None and (remaining := deadline - clock()) > 0:
+                found = client.next_run(run_id, wait_s=min(MAX_NEXT_WAIT_S, remaining))
+            if found is None:
+                break
+            logger.info("idle worker of run %s takes run %s", run_id, found)
+            run_id, client = found, _client_for(client, found)
+            try:
+                status = run_one(run_id, client)
+            except Exception as exc:
+                # The launcher only knows the first run: end this one here, while the token is still valid.
+                logger.exception("worker for run %s crashed", run_id)
+                try:
+                    client.finish_run(run_id, RunStatus.FAILED, error=f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    logger.warning("could not fail run %s", run_id, exc_info=True)
+                return RunStatus.FAILED
+        return status
+
+    return worker
 
 
 def publisher(settings: Settings) -> Publisher:
@@ -68,7 +108,7 @@ def build_worker(settings: Settings) -> WorkerFn:
             formatter=make_formatter(pack, work_dir=work_dir, java_home=java_home),
         )
         handlers = make_agent_handlers(deps)
-    return functools.partial(
+    run_one = functools.partial(
         run_worker,
         workspace_factory=factory,
         pack=pack,
@@ -78,3 +118,4 @@ def build_worker(settings: Settings) -> WorkerFn:
         human=HumanLoop(),
         publisher=publisher(settings),
     )
+    return with_idle_reuse(run_one, idle_s=settings.worker_idle_s)

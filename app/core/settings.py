@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     worker_memory: str = "4g"
     worker_pids: int = Field(1024, ge=64)
     worker_image_tag: str = "dev"
+    # After a DONE run, an in-process worker waits this long for the next job of the same work item (0: off).
+    worker_idle_s: float = Field(0, ge=0, le=3600)
     java_home: Path | None = None  # JDK for gate commands; None: the JDK on PATH
     build_timeout_s: float = 1800
     llm_model: str | None = None  # LiteLLM model string; agent stages are off while unset

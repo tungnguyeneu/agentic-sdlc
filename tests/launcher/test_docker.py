@@ -293,3 +293,11 @@ def test_reconcile_removes_orphans(session_factory: sessionmaker[Session], tmp_p
 
     quiet = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=no_docker, uid=1000, gid=1000)
     assert quiet.reconcile() == []  # never fails the control plane start
+
+
+def test_idle_reuse_not_passed_to_containers(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    docker = FakeDocker()
+    launcher, _rid = _launch(session_factory, tmp_path, docker)
+    launcher.wait_idle(5)
+    env = [a for a in _run_argv(docker) if a.startswith("SDLC_")]
+    assert not [e for e in env if e.startswith("SDLC_WORKER_IDLE_S")]
