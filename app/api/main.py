@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.routes import approvals, repositories, runs
+from app.api.routes import approvals, events, repositories, runs
 from app.core.settings import Settings, get_settings
 from app.db.session import make_engine, make_session_factory
 from app.launcher.dispatcher import Dispatcher
@@ -59,6 +59,7 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
     app.include_router(repositories.router)
     app.include_router(runs.router)
     app.include_router(approvals.router)
+    app.include_router(events.router)
     return app
 
 

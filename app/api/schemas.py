@@ -143,3 +143,13 @@ class ArtifactOut(BaseModel):
     version: int
     sha256: str
     created_at: datetime
+
+
+class LogLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ts: datetime
+    stage: str | None
+    level: str
+    text: str

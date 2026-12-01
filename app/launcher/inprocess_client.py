@@ -14,11 +14,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.approvals import ApprovalService
+from app.core.clock import utcnow
 from app.core.human import HumanReply, HumanRequest, RequestStatus
 from app.core.runs import RunService
 from app.core.states import RunStatus, Stage
 from app.core.validation import run_branch_name
-from app.db.models import Artifact
+from app.db.models import Artifact, LogLine
 from app.db.session import session_scope
 from app.scm.base import ScmClient
 from app.worker.client import JobSpec, StageReport
@@ -28,6 +29,7 @@ WORKER = "worker"
 FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED})
 ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 REPLY_POLL_S = 0.5
+MAX_LOG_TEXT = 4000
 run_logger = logging.getLogger("app.worker.run")
 
 
@@ -98,6 +100,16 @@ class InProcessControlPlaneClient:
     def log(self, run_id: int, stage: Stage | None, level: str, text: str) -> None:
         number = logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
         run_logger.log(number, "run %s [%s] %s", run_id, stage or "-", text)
+        with session_scope(self._factory) as s:
+            s.add(
+                LogLine(
+                    run_id=run_id,
+                    stage=stage.value if stage else None,
+                    level=level.lower()[:16],
+                    text=text[:MAX_LOG_TEXT],
+                    ts=utcnow(),
+                )
+            )
 
     def heartbeat(self, run_id: int) -> None:
         with session_scope(self._factory) as s:

@@ -268,3 +268,16 @@ def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: fl
                 return rows[0]
         time.sleep(0.05)
     raise AssertionError(f"no pending request for run {run_id}")
+
+
+def test_log_writes_row(session_factory: sessionmaker[Session]) -> None:
+    from app.core.states import Stage
+    from app.db.models import LogLine
+
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client.log(rid, Stage.PLAN, "INFO", "x" * 5000)
+    client.log(rid, None, "warning", "no stage")
+    with session_scope(session_factory) as s:
+        rows = s.query(LogLine).filter_by(run_id=rid).order_by(LogLine.id).all()
+        assert [(r.stage, r.level, len(r.text)) for r in rows] == [("plan", "info", 4000), (None, "warning", 8)]

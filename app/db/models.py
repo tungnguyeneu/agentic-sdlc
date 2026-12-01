@@ -146,6 +146,20 @@ class ApprovalRequest(Base):
     decision_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
+class LogLine(Base):
+    """One run log line (architecture §8); streamed to the UI over SSE (`/api/runs/{id}/events`)."""
+
+    __tablename__ = "log_line"
+    __table_args__ = (Index("ix_log_line_run_id_id", "run_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id"))
+    stage: Mapped[str | None] = mapped_column(String(32))
+    level: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(Text)
+    ts: Mapped[datetime] = _ts()
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_event"
 
