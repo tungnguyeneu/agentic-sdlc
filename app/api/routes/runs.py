@@ -1,20 +1,34 @@
 """Runs API: create, get, list."""
 
+from pathlib import Path as FsPath
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Response
 from sqlalchemy import select
+from sqlalchemy.orm import object_session
 
 from app.api.deps import SessionDep, SettingsDep
-from app.api.schemas import MAX_ID, RunCreate, RunOut, StageOut
+from app.api.schemas import MAX_ID, ArtifactOut, RunCreate, RunOut, StageOut
+from app.core.human import RequestStatus
 from app.core.runs import NotFound, RunService
 from app.core.states import RunStatus
-from app.db.models import Run
+from app.db.models import ApprovalRequest, Artifact, Run
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
+RunId = Annotated[int, Path(ge=1, le=MAX_ID)]
+ArtifactName = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$")]
+MAX_ARTIFACT_BYTES = 8_000_000
 
 
 def to_run_out(run: Run) -> RunOut:
+    session = object_session(run)
+    pending = None
+    if session is not None:
+        pending = session.scalar(
+            select(ApprovalRequest.id)
+            .where(ApprovalRequest.run_id == run.id, ApprovalRequest.status == RequestStatus.PENDING)
+            .order_by(ApprovalRequest.id.desc())
+        )
     return RunOut(
         id=run.id,
         job_id=run.job_id,
@@ -27,6 +41,8 @@ def to_run_out(run: Run) -> RunOut:
         started_at=run.started_at,
         ended_at=run.ended_at,
         stages=[StageOut.model_validate(r) for r in run.stage_results],
+        pr_url=run.job.work_item.pr_url,
+        pending_approval_id=pending,
     )
 
 
@@ -45,7 +61,7 @@ def create_run(body: RunCreate, session: SessionDep, settings: SettingsDep) -> R
 
 
 @router.get("/{run_id}")
-def get_run(run_id: Annotated[int, Path(ge=1, le=MAX_ID)], session: SessionDep) -> RunOut:
+def get_run(run_id: RunId, session: SessionDep) -> RunOut:
     try:
         return to_run_out(RunService(session).get_run(run_id))
     except NotFound as exc:
@@ -62,3 +78,36 @@ def list_runs(
     if status is not None:
         stmt = stmt.where(Run.status == status)
     return [to_run_out(run) for run in session.scalars(stmt)]
+
+
+@router.get("/{run_id}/artifacts")
+def list_artifacts(run_id: RunId, session: SessionDep) -> list[ArtifactOut]:
+    try:
+        RunService(session).get_run(run_id)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+    rows = session.scalars(select(Artifact).where(Artifact.run_id == run_id).order_by(Artifact.name, Artifact.version))
+    return [ArtifactOut.model_validate(row) for row in rows]
+
+
+@router.get("/{run_id}/artifacts/{name}")
+def get_artifact(
+    run_id: RunId,
+    name: ArtifactName,
+    session: SessionDep,
+    settings: SettingsDep,
+    version: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+) -> Response:
+    """The artifact's bytes as plain text (never rendered as HTML), read only from inside the artifact directory."""
+    stmt = select(Artifact).where(Artifact.run_id == run_id, Artifact.name == name)
+    stmt = stmt.where(Artifact.version == version) if version else stmt.order_by(Artifact.version.desc()).limit(1)
+    row = session.scalar(stmt)
+    root = (settings.work_dir / "artifacts").resolve()
+    path = FsPath(row.storage_ref).resolve() if row is not None else None
+    if path is None or not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > MAX_ARTIFACT_BYTES:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    return Response(
+        content=path.read_bytes(),
+        media_type="text/plain; charset=utf-8",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

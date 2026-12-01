@@ -5,7 +5,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from app.core.states import RunStatus
+from app.core.human import Decision, RequestKind, RequestStatus
+from app.core.states import RunStatus, Stage
 from app.core.validation import validate_branch_name, validate_repo_url
 
 MAX_ID = 2**31 - 1
@@ -80,3 +81,65 @@ class RunOut(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     stages: list[StageOut]
+    pr_url: str | None = None
+    pending_approval_id: int | None = None
+
+
+class InlineCommentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Text = Field(min_length=1, max_length=4000)
+    file: Text | None = Field(None, max_length=1000)
+    line: int | None = Field(None, ge=1, le=MAX_ID)
+    criterion: str | None = Field(None, pattern=r"^AC-[1-9][0-9]{0,2}$")
+
+
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Decision
+    comment: Text = Field("", max_length=20000)
+    reentry_stage: Stage | None = None
+    inline_comments: list[InlineCommentIn] = Field(default_factory=list, max_length=200)
+    plan: dict[str, Any] | None = None  # `edit` only: the full edited plan
+    answer: Text | None = Field(None, max_length=20000)  # `answer` only
+
+
+class ArtifactRef(BaseModel):
+    name: str
+    version: int
+
+
+class ApprovalOut(BaseModel):
+    id: int
+    run_id: int
+    stage: Stage
+    kind: RequestKind
+    status: RequestStatus
+    summary: str
+    options: list[Decision]
+    allowed_reentry: dict[str, list[Stage]]  # per offered decision that takes a re-entry stage
+    artifacts: list[ArtifactRef]
+    checkpoint_sha: str | None
+    suggested_reentry: Stage | None
+    question: str | None
+    choices: list[str]
+    requested_at: datetime
+    expires_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    decision: Decision | None
+    comment: str | None
+    reentry_stage: Stage | None
+    inline_comments: list[dict[str, Any]]
+    plan: dict[str, Any] | None
+    answer: str | None
+
+
+class ArtifactOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    version: int
+    sha256: str
+    created_at: datetime
