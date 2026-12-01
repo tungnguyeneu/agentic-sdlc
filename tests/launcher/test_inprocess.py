@@ -163,26 +163,6 @@ def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], 
     assert feedback == ["feedback-1.md", "feedback-2.md", "feedback-3.md", "feedback-4.md"]
 
 
-def test_default_worker_fn_wires_review_and_sonar_skip(tmp_path: Path) -> None:
-    import functools
-
-    from app.core.settings import Settings
-    from sdlc_contract.states import Stage
-    from tests.worker_core.worker.test_agent_stages import _ctx
-
-    off = default_worker_fn(Settings(_env_file=None, llm_model=None, sonar_url=None, work_dir=tmp_path))
-    assert isinstance(off, functools.partial)
-    assert off.keywords["handlers"] is None and off.keywords["triage"] is None
-    gates = off.keywords["gate_runner"]
-    assert gates(Stage.SONAR, _ctx(tmp_path, Stage.SONAR)).summary == "sonar: skipped (SDLC_SONAR_URL not set)"
-    assert gates(Stage.REVIEW, _ctx(tmp_path, Stage.REVIEW)).summary == "review: skipped (agent stages off)"
-    on = default_worker_fn(
-        Settings(_env_file=None, llm_model="m", sonar_url="http://127.0.0.1:9000", work_dir=tmp_path)
-    )
-    assert isinstance(on, functools.partial)
-    assert Stage.REVIEW in on.keywords["handlers"] and on.keywords["triage"] is not None
-
-
 def test_put_artifact_versions(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=tmp_path / "artifacts")

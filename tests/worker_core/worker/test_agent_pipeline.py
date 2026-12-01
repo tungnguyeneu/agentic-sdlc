@@ -1,6 +1,5 @@
 """All agent stages through the real OpenHands runner (scripted TestLLM) on a git workspace: offline end to end."""
 
-import functools
 from pathlib import Path
 
 import pytest
@@ -8,8 +7,6 @@ from openhands.sdk.llm import Message
 from openhands.sdk.testing import TestLLM
 from pydantic import SecretStr
 
-from app.core.settings import Settings
-from app.launcher.inprocess import default_worker_fn
 from sdlc_contract.secrets import SecretFileError
 from sdlc_contract.states import RunStatus, Stage
 from sdlc_worker.agent_stages import AgentStageDeps, make_agent_handlers
@@ -17,6 +14,7 @@ from sdlc_worker.agents.openhands.runner import OpenHandsRunner
 from sdlc_worker.gates.plan import PLAN_PATH
 from sdlc_worker.gating import make_runner_factory
 from sdlc_worker.pipeline import StageContext, run_worker
+from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.workspaces import local_workspace_factory
 from sdlc_worker_java.pack import JavaPack
 from tests.launcher.helpers import remote_url
@@ -129,22 +127,38 @@ def test_runner_factory_reads_key_file_per_stage(tmp_path: Path) -> None:
 
     ctx = _ctx(tmp_path, Stage.PLAN)
     (ctx.workspace.root / "build.gradle").write_text("")
-    missing = Settings(_env_file=None, llm_model="m", llm_api_key_file=tmp_path / "none.key", work_dir=tmp_path)
+    missing = WorkerSettings(llm_model="m", llm_api_key_file=tmp_path / "none.key", work_dir=tmp_path)
     with pytest.raises(SecretFileError):
         make_runner_factory(missing, JavaPack(), work_dir=tmp_path / "work")(ctx, "plan-1")
     key = tmp_path / "llm.key"
     key.write_text("k-123\n")
-    settings = Settings(_env_file=None, llm_model="m", llm_api_key_file=key, work_dir=tmp_path)
+    settings = WorkerSettings(llm_model="m", llm_api_key_file=key, work_dir=tmp_path)
     runner = make_runner_factory(settings, JavaPack(), work_dir=tmp_path / "work")(ctx, "plan-1")
     assert isinstance(runner, OpenHandsRunner)
 
 
 def test_default_worker_without_llm_keeps_dummies(tmp_path: Path) -> None:
-    off = default_worker_fn(Settings(_env_file=None, llm_model=None, work_dir=tmp_path))
-    assert isinstance(off, functools.partial) and off.keywords.get("handlers") is None
-    on = default_worker_fn(Settings(_env_file=None, llm_model="anthropic/x", work_dir=tmp_path))
-    assert isinstance(on, functools.partial)
-    assert set(on.keywords["handlers"]) == {Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT, Stage.REVIEW}
+    from sdlc_worker.wiring import run_kwargs
+    from sdlc_worker_java import JavaPack
+
+    off = run_kwargs(WorkerSettings(llm_model=None, work_dir=tmp_path), JavaPack())
+    assert off["handlers"] is None
+    on = run_kwargs(WorkerSettings(llm_model="anthropic/x", work_dir=tmp_path), JavaPack())
+    assert set(on["handlers"]) == {Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT, Stage.REVIEW}
+
+
+def test_default_worker_wires_review_and_sonar_skip(tmp_path: Path) -> None:
+    from sdlc_worker.wiring import run_kwargs
+    from sdlc_worker_java import JavaPack
+    from tests.worker_core.worker.test_agent_stages import _ctx
+
+    off = run_kwargs(WorkerSettings(llm_model=None, sonar_url=None, work_dir=tmp_path), JavaPack())
+    assert off["handlers"] is None and off["triage"] is None
+    gates = off["gate_runner"]
+    assert gates(Stage.SONAR, _ctx(tmp_path, Stage.SONAR)).summary == "sonar: skipped (SDLC_SONAR_URL not set)"
+    assert gates(Stage.REVIEW, _ctx(tmp_path, Stage.REVIEW)).summary == "review: skipped (agent stages off)"
+    on = run_kwargs(WorkerSettings(llm_model="m", sonar_url="http://127.0.0.1:9000", work_dir=tmp_path), JavaPack())
+    assert Stage.REVIEW in on["handlers"] and on["triage"] is not None
 
 
 def test_make_triage_off_without_llm_and_reads_key_per_call(tmp_path: Path) -> None:
@@ -152,8 +166,8 @@ def test_make_triage_off_without_llm_and_reads_key_per_call(tmp_path: Path) -> N
     from sdlc_worker.gating import make_triage
     from tests.worker_core.worker.test_agent_stages import _ctx
 
-    assert make_triage(Settings(_env_file=None, llm_model=None, work_dir=tmp_path)) is None
-    missing = Settings(_env_file=None, llm_model="m", llm_api_key_file=tmp_path / "none.key", work_dir=tmp_path)
+    assert make_triage(WorkerSettings(llm_model=None, work_dir=tmp_path)) is None
+    missing = WorkerSettings(llm_model="m", llm_api_key_file=tmp_path / "none.key", work_dir=tmp_path)
     triage = make_triage(missing)
     assert triage is not None
     with pytest.raises(SecretFileError):

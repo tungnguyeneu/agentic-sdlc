@@ -20,9 +20,20 @@ from app.scm.gitea import GiteaClient
 from sdlc_contract.client import ControlPlaneClient
 from sdlc_contract.secrets import read_secret_file
 from sdlc_contract.states import TERMINAL, RunStatus
+from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.wiring import WorkerFn, build_worker, publisher
 
-default_worker_fn = build_worker  # the worker wiring lives in sdlc_worker/wiring.py (used in containers too)
+
+def worker_settings(settings: Settings) -> WorkerSettings:
+    """The worker's settings taken from the control plane's (in-process runs only)."""
+    return WorkerSettings(**{name: getattr(settings, name) for name in WorkerSettings.model_fields})
+
+
+def default_worker_fn(settings: Settings) -> WorkerFn:
+    """The real worker for in-process runs (the wiring lives in sdlc_worker/wiring.py)."""
+    return build_worker(worker_settings(settings))
+
+
 __all__ = ["WorkerFn", "build_worker", "default_worker_fn", "publisher"]
 ClientFactory = Callable[[], ControlPlaneClient]
 logger = logging.getLogger(__name__)

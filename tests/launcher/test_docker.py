@@ -101,9 +101,7 @@ def test_docker_run_argv_hardening(session_factory: sessionmaker[Session], tmp_p
         assert flag in joined, flag
     assert argv[argv.index("agentic-sdlc-worker-java:dev") :] == [
         "agentic-sdlc-worker-java:dev",
-        "python",
-        "-m",
-        "sdlc_worker.container",
+        "sdlc-worker",
         "--run-id",
         str(rid),
     ]

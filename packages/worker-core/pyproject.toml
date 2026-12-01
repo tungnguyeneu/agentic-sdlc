@@ -22,3 +22,6 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "sdlc_worker"
+
+[project.scripts]
+sdlc-worker = "sdlc_worker.cli:main"

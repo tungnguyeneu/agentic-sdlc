@@ -16,7 +16,7 @@ def test_image_has_tools(worker_image: str) -> None:
         assert run_in(worker_image, *command).returncode == 0, command
     java = run_in(worker_image, "/opt/java/openjdk/bin/java", "-version")
     assert java.returncode == 0 and 'version "21' in java.stderr
-    imports = run_in(worker_image, "python", "-c", "import sdlc_worker.container, openhands.sdk; print('ok')")
+    imports = run_in(worker_image, "python", "-c", "import sdlc_worker.cli, openhands.sdk; print('ok')")
     assert imports.stdout.strip() == "ok", imports.stderr[-2000:]
 
 

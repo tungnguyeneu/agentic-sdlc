@@ -10,7 +10,6 @@ from pathlib import Path
 
 from openhands.sdk.llm import LLM
 
-from app.core.settings import Settings
 from sdlc_contract.repo_config import default_project_key
 from sdlc_contract.secrets import read_secret_file
 from sdlc_contract.states import Stage
@@ -24,6 +23,7 @@ from sdlc_worker.gates.red import red_baseline, run_red_gate
 from sdlc_worker.gates.sonar import run_sonar_gate
 from sdlc_worker.gates.sonar_api import SonarClient
 from sdlc_worker.pipeline import GateRunner, StageContext, TriageFn
+from sdlc_worker.settings import WorkerSettings
 from sdlc_worker.stacks.base import GateName, StackPack
 from sdlc_worker.workspaces import repo_cache_dir
 
@@ -72,7 +72,7 @@ def sonar_lock_path(work_dir: Path, sonar_url: str, project_key: str) -> Path:
     return work_dir / "sonar-locks" / f"{digest}.lock"
 
 
-def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: Path) -> GateResult:
+def _sonar(pack: StackPack, ctx: StageContext, settings: WorkerSettings, *, work_dir: Path) -> GateResult:
     assert settings.sonar_url is not None
     token_file = settings.sonar_token_file
     token = read_secret_file(token_file, "Sonar token file")  # raises when missing or empty: a stage error
@@ -108,7 +108,7 @@ def _sonar(pack: StackPack, ctx: StageContext, settings: Settings, *, work_dir: 
 
 
 def make_gate_runner(
-    pack: StackPack, *, work_dir: Path, java_home: Path | None, settings: Settings | None = None
+    pack: StackPack, *, work_dir: Path, java_home: Path | None, settings: WorkerSettings | None = None
 ) -> GateRunner:
     """`settings` carries the Sonar server; without it (or without `sonar_url`) the Sonar stage is skipped."""
 
@@ -170,7 +170,7 @@ def make_formatter(
 
 
 def make_runner_factory(
-    settings: Settings, pack: StackPack, *, work_dir: Path
+    settings: WorkerSettings, pack: StackPack, *, work_dir: Path
 ) -> Callable[[StageContext, str], OpenHandsRunner]:
     """An OpenHands runner per stage attempt. The key file is read at stage start (rotation needs no restart)."""
 
@@ -192,7 +192,7 @@ def make_runner_factory(
     return make
 
 
-def make_triage(settings: Settings) -> TriageFn | None:
+def make_triage(settings: WorkerSettings) -> TriageFn | None:
     """Failure triage on a failed build gate (opt-in per repository); None while agent stages are off."""
     if settings.llm_model is None:
         return None

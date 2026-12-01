@@ -127,7 +127,7 @@ def docker_run_argv(
             env[variable] = f"/run/secrets/{mount}"
     for key, value in env.items():
         argv += ["-e", f"{key}={value}"]
-    return [*argv, image, "python", "-m", "sdlc_worker.container", "--run-id", str(run_id)]
+    return [*argv, image, "sdlc-worker", "--run-id", str(run_id)]
 
 
 def _write_private(path: Path, value: str) -> None:

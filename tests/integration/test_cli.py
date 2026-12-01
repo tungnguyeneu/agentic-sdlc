@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-import sdlc_worker.container as container
+import sdlc_worker.cli as container
 from app.api.main import create_app
 from app.core.queue import claim_run
 from app.core.runs import RunService
