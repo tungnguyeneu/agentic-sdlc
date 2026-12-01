@@ -36,6 +36,7 @@ def create_app(settings: Settings | None = None, session_factory: sessionmaker[S
         launcher: RunLauncher
         if settings.launcher == "docker":
             launcher = DockerLauncher(factory, settings, max_parallel=settings.max_parallel_runs)
+            launcher.reconcile()
         else:
             launcher = InProcessLauncher(
                 factory,

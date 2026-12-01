@@ -241,6 +241,21 @@ class DockerLauncher:
             with self._lock:
                 self._running.pop(run_id, None)
 
+    def reconcile(self) -> list[str]:
+        """At startup: remove worker containers and secrets dirs a previous control plane left behind (a hard crash).
+        Their runs are INTERRUPTED by the startup sweep. Never raises."""
+        try:
+            listed = self._docker("ps", "-aq", "--filter", "label=agentic-sdlc.run")
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning("docker not available: no orphan containers removed")
+            return []
+        ids = listed.stdout.split() if listed.returncode == 0 else []
+        if ids:
+            logger.warning("removing %d orphan worker container(s)", len(ids))
+            self._docker_quietly("rm", "-f", *ids)
+        shutil.rmtree(self._settings.work_dir / "secrets", ignore_errors=True)
+        return ids
+
     def shutdown(self, wait: bool) -> None:
         """Stop every worker container; their runs are INTERRUPTED at the next startup."""
         with self._lock:

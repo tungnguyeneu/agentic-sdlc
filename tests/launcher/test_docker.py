@@ -267,3 +267,29 @@ def test_containers_stopped_at_shutdown_are_not_failed(session_factory: sessionm
     launcher, rid = _launch(session_factory, tmp_path, docker)
     launcher.shutdown(wait=True)
     assert load(session_factory, rid).status == RunStatus.RUNNING
+
+
+def test_reconcile_removes_orphans(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
+    """After a hard crash, containers and secrets dirs from the old process are removed at startup (their runs are
+    INTERRUPTED by the startup sweep)."""
+    calls: list[list[str]] = []
+
+    def docker(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        out = "abc123\ndef456\n" if argv[1] == "ps" else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    stale = tmp_path / "work" / "secrets" / "7"
+    stale.mkdir(parents=True)
+    (stale / "run_token").write_text("old")
+    launcher = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=docker, uid=1000, gid=1000)
+    assert launcher.reconcile() == ["abc123", "def456"]
+    assert ["docker", "ps", "-aq", "--filter", "label=agentic-sdlc.run"] in calls
+    assert ["docker", "rm", "-f", "abc123", "def456"] in calls
+    assert not stale.exists()
+
+    def no_docker(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker")
+
+    quiet = DockerLauncher(session_factory, _settings(tmp_path), max_parallel=1, run=no_docker, uid=1000, gid=1000)
+    assert quiet.reconcile() == []  # never fails the control plane start
