@@ -204,6 +204,21 @@ Each request lists its `options` and, per option, the `allowed_reentry` stages. 
 pushes `agent/wi-<n>` and the control plane opens the PR on Gitea (`pr_url` on the run). Pending requests park the
 run after `SDLC_APPROVAL_EXPIRY_H` hours.
 
+Mailbox and follow-up jobs (M9; the run page has a Mailbox panel and, once a run is `DONE` or `FAILED`, a
+Follow-up job form). Messages go to the work item (`work_item_id` on the run); the active run reads them at the next
+stage boundary, or the next run of the work item does:
+```bash
+curl -s -X POST localhost:8100/api/work-items/1/messages -H 'content-type: application/json' \
+  -d '{"type":"info","body":"timestamps are UTC"}'
+curl -s -X POST localhost:8100/api/work-items/1/messages -H 'content-type: application/json' -d '{"type":"pause"}'
+curl -s localhost:8100/api/work-items/1/messages          # status and note of each message
+curl -s -X POST localhost:8100/api/work-items/1/jobs -H 'content-type: application/json' \
+  -d '{"request_text":"add a farewell endpoint","entry_stage":"plan"}'
+curl -s localhost:8100/api/work-items/1                   # jobs and their runs
+```
+A follow-up continues the pushed branch `agent/wi-<n>` and updates the same PR. With `SDLC_WORKER_IDLE_S=600` an
+in-process worker waits up to 10 minutes after a `DONE` run to take the next job of the same work item.
+
 ## 6. Testing by milestone
 
 | Milestone | What to test | Needs |
@@ -216,7 +231,7 @@ run after `SDLC_APPROVAL_EXPIRY_H` hours.
 | M6 | plan approval, change request, push to `agent/*`, PR in Gitea (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
 | M7 | the M6 scenario driven from the browser (`cd web && npx ng test --watch=false && npm run e2e`) | Node 22.22+, Chromium from `npx playwright install chromium` |
 | M8 | same run with the worker in a container, secrets as files (`SDLC_DOCKER_TESTS=1 SDLC_GITEA_TESTS=1 uv run pytest -m docker`) | Docker, `worker-java` image |
-| M9 | follow-up job and mailbox message on the same PR | as M8 |
+| M9 | follow-up job and mailbox messages on the same PR (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
 
 Watch LLM cost from M4 on: the platform records tokens per stage; also check the provider dashboard.
 

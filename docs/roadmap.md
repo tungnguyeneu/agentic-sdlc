@@ -123,6 +123,13 @@ proxy, a dedicated worker network (V1 dev uses `--network host`), gVisor.
 
 Done when: a follow-up job and an `info` message during implementation are both applied to the same PR.
 
+Status (2026-12-01): built. On the dev Gitea (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`), a follow-up job updates
+the first job's PR (one section per job, two commits on the branch). While it waits at the pre-PR approval, an
+`info` note and an `instruction` arrive: the instruction re-enters Implement, the Implement stage gets the note, and
+both are applied and listed in the PR. `info` delivery into a running agent between turns is tested with the SDK's
+scripted LLM, not yet with a real model. Idle reuse works for in-process workers (off by default); worker containers
+run one run.
+
 ## Later (not V1)
 - `ScmClient` adapters for Bitbucket, GitHub, GitLab.
 - OIDC login, multiple users, roles, optional four-eyes approvals.

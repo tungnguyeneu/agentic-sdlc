@@ -313,6 +313,33 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   - Delivered between stages always; `info` also between agent turns (hook after tool calls). Never mid tool call.
   - `instruction` is handled as a change request.
   - Status: `pending → delivered → applied | rejected`, shown in the UI and audited.
+- As built (M9):
+  - **Follow-up job** (`POST /api/work-items/{id}/jobs`, entry stage `plan`, `tests` or `implement`; one queued job
+    per work item). The worker clones the base branch, fetches the pushed run branch and resets to it. The run base
+    is the merge base with the base branch and the last push is the branch tip: the diff and the pre-push gate cover
+    the whole branch, and the next push is a fast-forward. No rebase when the base branch moved. A missing run
+    branch fails the job at setup.
+  - **PR per job:** the control plane stores each job's PR title and text (`job.pr_title`, `job.pr_section`). The
+    PR keeps the first job's title. With two jobs or more the body is `# Job <n> (<kind>)` sections joined by `---`,
+    capped at 60,000 characters (the oldest sections are cut first). One job: the body as the worker wrote it.
+  - **Mailbox at stage boundaries:** before every stage, and once more after the pre-PR approval and before the
+    push, the worker delivers every pending message, oldest first:
+    - `info` becomes a `## Notes from humans` feedback section for the next agent stage (Plan, Tests, Implement,
+      and Review when an agent runs it) and is settled applied when shown;
+    - `instruction` re-enters Implement once it has passed (else the next stage), with a `## Instruction from a
+      human` section;
+    - `pause` moves the run to `PAUSED`; the worker then waits for `resume` or `cancel` and keeps heartbeating;
+    - `resume` without a pause and a second `pause` are rejected;
+    - `cancel` resets to the checkpoint and ends the run `CANCELLED`; later messages in the same batch are rejected.
+
+    Notes no agent stage saw are rejected before the run ends. Applied `info` and `instruction` texts are listed in
+    the job's PR section under `## Notes from humans` (one line each).
+  - **Between agent turns:** agent stages get an inbox. After a tool observation (at most every 2 s) the OpenHands
+    runner reads `info` messages, pauses the conversation (the pause lands between steps, never mid tool call) and
+    sends each as a `## Note from a human` user message, then runs again. Each is settled applied when handed over.
+  - **Idle reuse:** `SDLC_WORKER_IDLE_S` (default 0, off): after a `DONE` run an in-process worker waits for the
+    next `QUEUED` run of the same work item and claims it with `claim_run`; the run token moves to it. Worker
+    containers run one run (a container mounts only its first run's directory).
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)
@@ -327,7 +354,9 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
   expires_at, decided_by, decided_at, decision, comment, reentry_stage, decision_data JSON (inline comments, edited
   plan, answer)) — the decision's audit event records the artifacts' sha256 and the checkpoint SHA
 - `artifact` versions: `max(version) + 1` per name; v1 at `<artifact_dir>/<run>/<name>`, vN at `<run>/v<N>/<name>`
-- `message` (work_item_id, run_id, type, body, sender, status, created_at, applied_at)
+- `message` (work_item_id, run_id (set at delivery), type, body ≤ 20,000 characters, sender, status
+  `pending|delivered|applied|rejected`, note, created_at, delivered_at, settled_at)
+- `job.pr_title`, `job.pr_section`: the job's PR title and text; the control plane composes the PR from them
 - `log_line` (id, run_id, stage, level, text ≤ 4000 characters, ts) — written by `ControlPlaneClient.log`; object
   storage later
 - `audit_event` (actor, action, target, payload, ts)
@@ -358,6 +387,13 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
   (the inbox long-poll; in-process it polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
   (the PR call; no PR, and the API token is never sent, for a repository outside `SDLC_GIT_BASE_URL` or while
   no API token file is set: the branch is still pushed).
+- M9 internal calls: `messages(run_id, types, wait_s)` (`GET messages?types=info,pause&wait=`, ≤ 30 s long poll;
+  delivers), `settle_message(run_id, id, applied, note)` (`POST messages/{mid}`), `set_paused(run_id, paused)`
+  (`POST pause`), `next_run(run_id, wait_s) -> id` (`POST next`: only the token of a `DONE` run, which then moves to
+  the claimed run), and `finish_run` with `CANCELLED`.
+- M9 public API: `GET /api/work-items/{id}` (branch, PR, jobs with run ids), `POST /api/work-items/{id}/jobs`
+  (`{request_text, entry_stage}`; 409 while a job is queued), `GET` and `POST /api/work-items/{id}/messages`
+  (`{type, body}`; a body is required for `info` and `instruction`); `RunOut.job_kind`.
 - Public API (no login in V1): `GET /api/approvals?status=&run_id=`, `GET /api/approvals/{id}`,
   `POST /api/approvals/{id}/decision`, `GET /api/runs/{id}/artifacts`, `GET /api/runs/{id}/artifacts/{name}?version=`
   (plain text with `nosniff`, read only from inside the artifact directory).
@@ -639,3 +675,12 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
 - 2026-12-01 (M8): V1 dev workers use `--network host`; the egress allowlist, a dedicated network and gVisor are
   deferred (user decision). One multi-stage `Dockerfile` (`base`, `worker-java`, `control-plane`); the stack pack
   names its image (`agentic-sdlc-worker-java`).
+- 2026-12-01 (M9): a follow-up job starts from the pushed run branch, with the merge base as its run base; no
+  rebase in V1. The PR keeps the first job's title and gets a section per job. Only one job of a work item may be
+  queued at a time.
+- 2026-12-01 (M9): mailbox messages are delivered at stage boundaries (and after the pre-PR approval, before the
+  push); `info` also reaches a running agent between turns through `conversation.pause()` and `send_message`. Every
+  delivered message is settled applied or rejected while the run is still live. Messages are untrusted text: they go
+  into marked feedback sections or user messages, never into the system message.
+- 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
+  container runs one run, because it mounts only that run's directory.

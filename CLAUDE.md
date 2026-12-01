@@ -43,12 +43,16 @@ Keep this list in sync with what exists.
 - `uv run python dev/gitea_setup.py` — create the dev Gitea admin, `sdlc/spring-sample`, the `sdlc-bot` user and
   the token files in `~/.config/agentic-sdlc/` (safe to run again)
 - `SDLC_GITEA_TESTS=1 uv run pytest -m gitea` — human loop end to end against the dev Gitea: approvals through the
-  API, push and a real PR (needs `SDLC_GIT_TOKEN_FILE` and `SDLC_GIT_API_TOKEN_FILE`)
+  API, push and a real PR; a follow-up job and mailbox messages on the same PR (needs `SDLC_GIT_TOKEN_FILE` and
+  `SDLC_GIT_API_TOKEN_FILE`)
 - `uv run ruff check . && uv run ruff format --check . && uv run mypy app` — lint, format and types
 - `uv run pre-commit run --all-files` — all hooks (install once with `uv run pre-commit install`)
 - `uv run alembic upgrade head` — migrations
 - `uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8100 --reload` — control plane (never `0.0.0.0`)
 - `uv run python -m app.worker.main --run-id <id>` — run one queued run in-process (dev)
+- `curl -X POST localhost:8100/api/work-items/1/messages -H 'content-type: application/json' -d '{"type":"info","body":"x"}'`
+  — mailbox message (`info|instruction|pause|resume|cancel`); `POST /api/work-items/1/jobs` with `{"request_text":"x"}`
+  queues a follow-up job (docs/dev-setup.md §5)
 - Smoke test (control plane running): `curl -X POST localhost:8100/api/repositories -H 'content-type: application/json'
   -d '{"name":"s","url":"file:///tmp/s.git","autonomy_level":"autonomous"}'`, then `POST /api/runs` with
   `{"repository_id": 1, "request_text": "x"}` and `GET /api/runs/1` until `DONE` (supervised runs wait for
