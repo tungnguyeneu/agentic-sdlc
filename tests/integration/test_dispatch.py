@@ -36,7 +36,11 @@ def _wait(
     while not done(body) and time.monotonic() < deadline:
         time.sleep(0.05)
         body = client.get(f"/api/runs/{run_id}").json()
-    assert done(body), body
+    if not done(body):
+        logs = client.get(f"/api/runs/{run_id}/logs", params={"limit": 1000}).json()
+        stages = [(s["stage"], s["attempt"], s["status"]) for s in body["stages"]]
+        tail = [f"{line['stage']} {line['level']} {line['text'][:200]}" for line in logs[-25:]]
+        raise AssertionError(f"run {run_id} {body['status']} at {body['current_stage']}; {stages}; logs: {tail}")
     return body
 
 
