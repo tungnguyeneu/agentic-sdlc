@@ -5,6 +5,7 @@ redacted before they leave the worker (architecture §12.2). Only connection err
 server) are retried: a state change is never sent twice.
 """
 
+import copy
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -14,11 +15,12 @@ from typing import Any
 import httpx
 
 from app.core.human import HumanReply, HumanRequest
+from app.core.mailbox import MailMessage, MessageType
 from app.core.states import RunStatus, Stage
 from app.gates.secrets import MIN_SECRET_LENGTH
 from app.worker.client import JobSpec, StageReport
 from app.worker.human import RunEnded
-from app.worker.wire import job_from_json, reply_from_json, report_to_json, request_to_json
+from app.worker.wire import job_from_json, mail_from_json, reply_from_json, report_to_json, request_to_json
 
 REDACTED = "[redacted]"
 BATCH_LINES = 50
@@ -140,18 +142,54 @@ class HttpControlPlaneClient:
         self._flush()
         return int(self._request("POST", "/human-requests", json=request_to_json(request)).json()["id"])
 
-    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
-        self._flush()
-        wait = min(max(wait_s, 0.0), MAX_WAIT_S)
+    def _long_poll(self, method: str, path: str, wait: float, **kwargs: Any) -> httpx.Response:
+        """A call that may wait on the server: a stopping or unreachable control plane interrupts the run."""
         try:
-            response = self._request("GET", f"/human-requests/{request_id}", params={"wait": wait}, timeout=wait + 10)
+            return self._request(method, path, timeout=wait + 10, **kwargs)
         except ControlPlaneError as exc:
             if exc.status == 503:
                 raise RunEnded(RunStatus.INTERRUPTED, "control plane stopping") from exc
             raise
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise RunEnded(RunStatus.INTERRUPTED, "control plane unreachable") from exc
+
+    def human_reply(self, run_id: int, request_id: int, *, wait_s: float) -> HumanReply:
+        self._flush()
+        wait = min(max(wait_s, 0.0), MAX_WAIT_S)
+        response = self._long_poll("GET", f"/human-requests/{request_id}", wait, params={"wait": wait})
         return reply_from_json(response.json())
+
+    def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        self._flush()
+        wait = min(max(wait_s, 0.0), MAX_WAIT_S)
+        params = {"types": ",".join(sorted(t.value for t in types)), "wait": wait}
+        return [mail_from_json(m) for m in self._long_poll("GET", "/messages", wait, params=params).json()]
+
+    def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
+        self._flush()
+        self._request("POST", f"/messages/{message_id}", json={"applied": applied, "note": redact(note, self._secrets)})
+
+    def set_paused(self, run_id: int, paused: bool) -> None:
+        self._flush()
+        self._request("POST", "/pause", json={"paused": paused})
+
+    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
+        self._flush()
+        wait = min(max(wait_s, 0.0), MAX_WAIT_S)
+        try:
+            found = self._long_poll("POST", "/next", wait, json={"wait": wait}).json()["run_id"]
+        except RunEnded:
+            return None  # the control plane is going away: the idle worker ends
+        return None if found is None else int(found)
+
+    def for_run(self, run_id: int) -> "HttpControlPlaneClient":
+        """A client for the run `next_run` claimed: the same token (the control plane moved it) and connection."""
+        self._flush()
+        other = copy.copy(self)
+        other._owned = False  # the connection stays this client's to close
+        other._prefix = f"/internal/runs/{run_id}"
+        other._buffer, other._first_buffered, other._log_lock = [], None, threading.RLock()
+        return other
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         self._flush()

@@ -274,8 +274,8 @@ class RunService:
         self.session.flush()
         return token
 
-    def check_worker_token(self, run_id: int, token: str) -> Run:
-        """The run, if `token` is its worker's token and the run has not ended."""
+    def check_worker_token(self, run_id: int, token: str, *, ended_ok: frozenset[RunStatus] = frozenset()) -> Run:
+        """The run, if `token` is its worker's token and the run has not ended (or ended in one of `ended_ok`)."""
         run = self.session.get(Run, run_id)
         if (
             run is None
@@ -284,7 +284,7 @@ class RunService:
         ):
             raise InvalidToken(f"run {run_id}")
         status = RunStatus(run.status)
-        if status in TERMINAL:
+        if status in TERMINAL and status not in ended_ok:
             raise InvalidTransition(status, status)
         return run
 

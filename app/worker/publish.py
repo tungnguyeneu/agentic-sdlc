@@ -18,6 +18,7 @@ from app.workspace.base import Workspace
 MAX_PR_TITLE_CHARS = 72
 MAX_PR_BODY_CHARS = 60_000
 MAX_REQUEST_CHARS = 10_000
+MAX_NOTE_CHARS = 2_000
 _TRUNCATED = "\n\n[truncated]\n"
 
 
@@ -55,8 +56,10 @@ def pr_text(
     summaries: Mapping[Stage, str],
     flagged: Sequence[str],
     build_files: Sequence[str] = (),
+    notes: Sequence[str] = (),
 ) -> tuple[str, str]:
-    """The PR title and body (a code template in V1; the PR-writer agent comes later)."""
+    """The PR title and body (a code template in V1; the PR-writer agent comes later). `notes` are the human mailbox
+    messages this job applied, one list item each (flattened to one line, so they cannot add headings)."""
     criteria = "\n".join(f"- {c.id}: {c.text}" for c in plan.acceptance_criteria) if plan is not None else "(no plan)"
     gates = "\n".join(
         f"- {stage.value}: {summaries[stage]}" for stage in PIPELINE if stage in summaries and stage is not Stage.REVIEW
@@ -73,6 +76,9 @@ def pr_text(
             "\n".join(f"- see run artifact `{n}`" for n in hotspots) or "none flagged",
         ),
     ]
+    if notes:
+        items = "\n".join("- " + _cut(" ".join(note.split()), MAX_NOTE_CHARS) for note in notes)
+        sections.append(("Notes from humans", items))
     body = "\n\n".join(f"## {title}\n\n{text}" for title, text in sections)
     body += f"\n\n---\nagentic-sdlc run {job.run_id}, branch `{job.run_branch}`\n"
     return pr_title(job, plan), _cut(body, MAX_PR_BODY_CHARS)

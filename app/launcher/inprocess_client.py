@@ -16,20 +16,26 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.approvals import ApprovalService
 from app.core.clock import utcnow
 from app.core.human import HumanReply, HumanRequest, RequestStatus
+from app.core.mailbox import MailMessage, MessageType
+from app.core.mailbox_service import MailboxService
+from app.core.queue import WorkItemBusy, claim_run
 from app.core.runs import RunService
-from app.core.states import RunStatus, Stage
+from app.core.states import InvalidTransition, RunStatus, Stage
 from app.core.validation import run_branch_name
-from app.db.models import Artifact, LogLine
+from app.db.models import Artifact, Job, LogLine, Run
 from app.db.session import session_scope
 from app.scm.base import ScmClient
 from app.worker.client import JobSpec, StageReport
 from app.worker.human import RunEnded
 
 WORKER = "worker"
-FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED})
+FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED, RunStatus.CANCELLED})
 ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 REPLY_POLL_S = 0.5
 MAX_LOG_TEXT = 4000
+MAX_PR_BODY_CHARS = 60_000
+JOB_SEPARATOR = "\n\n---\n\n"
+_CUT = "\n\n[earlier text cut]\n"
 run_logger = logging.getLogger("app.worker.run")
 
 
@@ -40,6 +46,27 @@ def on_git_host(repo_url: str, base_url: str) -> bool:
     return (
         bool(base.netloc) and (repo.scheme, repo.netloc) == (base.scheme, base.netloc) and repo.path.startswith(prefix)
     )
+
+
+def compose_pr_body(sections: list[tuple[int, str, str]], limit: int = MAX_PR_BODY_CHARS) -> str:
+    """The PR body from each job's section `(number, kind, text)`, in job order. One job: its text as is. Several:
+    `# Job <n> (<kind>)` sections joined by a rule. Over `limit`, the oldest sections are cut first."""
+    if len(sections) == 1:
+        return sections[0][2][:limit]
+    parts = [f"# Job {n} ({kind})\n\n{text}" for n, kind, text in sections]
+    kept: list[str] = []
+    budget = limit
+    for part in reversed(parts):
+        sep = len(JOB_SEPARATOR) if kept else 0
+        if len(part) + sep <= budget:
+            kept.append(part)
+            budget -= len(part) + sep
+            continue
+        room = budget - sep - len(_CUT)
+        if room > 0:
+            kept.append(part[:room] + _CUT)
+        break
+    return JOB_SEPARATOR.join(reversed(kept))
 
 
 class InProcessControlPlaneClient:
@@ -173,6 +200,15 @@ class InProcessControlPlaneClient:
             # Never send the API token to another host. Like a missing token: the branch is pushed, no PR is opened.
             run_logger.warning("run %s: repository is not on the configured Git host; no PR opened", run_id)
             return None
+        with session_scope(self._factory) as s:
+            this = RunService(s).get_run(run_id).job
+            this.pr_title = title[:200]
+            this.pr_section = body
+            jobs = list(s.scalars(select(Job).where(Job.work_item_id == this.work_item_id).order_by(Job.id)))
+            title = next((j.pr_title for j in jobs if j.pr_title), title)  # the first job's title stays
+            body = compose_pr_body(
+                [(n, j.kind, j.pr_section) for n, j in enumerate(jobs, 1) if j.pr_section is not None]
+            )
         try:
             pr = scm.create_or_update_pr(
                 job.repository_url, head=job.run_branch, base=job.base_branch, title=title, body=body
@@ -184,3 +220,57 @@ class InProcessControlPlaneClient:
         with session_scope(self._factory) as s:
             RunService(s).record_pr(run_id, number=pr.number, url=pr.url, actor=WORKER)
         return pr.url
+
+    def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        deadline = time.monotonic() + wait_s
+        while True:
+            with session_scope(self._factory) as s:
+                delivered = [MailboxService.to_mail(m) for m in MailboxService(s).deliver(run_id, types)]
+            remaining = deadline - time.monotonic()
+            if delivered or remaining <= 0:
+                return delivered
+            if self._stop.wait(min(REPLY_POLL_S, remaining)):
+                raise RunEnded(RunStatus.INTERRUPTED, "control plane stopping")
+
+    def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
+        with session_scope(self._factory) as s:
+            MailboxService(s).settle(run_id, message_id, applied=applied, note=note)
+
+    def set_paused(self, run_id: int, paused: bool) -> None:
+        with session_scope(self._factory) as s:
+            RunService(s).transition(run_id, RunStatus.PAUSED if paused else RunStatus.RUNNING, actor=WORKER)
+
+    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
+        """Claims (with `claim_run`, one writer per branch) the oldest QUEUED run of this DONE run's work item and
+        moves the run token to it. Never a run of another work item."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            with session_scope(self._factory) as s:
+                claimed = self._claim_next(s, run_id)
+            remaining = deadline - time.monotonic()
+            if claimed is not None or remaining <= 0:
+                return claimed
+            if self._stop.wait(min(REPLY_POLL_S, remaining)):
+                return None  # the control plane stops: the idle worker simply ends
+
+    def _claim_next(self, s: Session, run_id: int) -> int | None:
+        done = RunService(s).get_run(run_id)
+        if done.status != RunStatus.DONE:
+            raise ValueError(f"run {run_id} is {done.status}: only a DONE run's worker takes the next job")
+        candidate = s.scalar(
+            select(Run.id)
+            .join(Job, Run.job_id == Job.id)
+            .where(Job.work_item_id == done.job.work_item_id, Run.status == RunStatus.QUEUED)
+            .order_by(Run.created_at, Run.id)
+            .limit(1)
+        )
+        if candidate is None:
+            return None
+        try:
+            with s.begin_nested():
+                run = claim_run(s, candidate)
+        except (WorkItemBusy, InvalidTransition):
+            return None  # the dispatcher (or another worker) took it
+        run.worker_token_hash, done.worker_token_hash = done.worker_token_hash, None
+        s.flush()
+        return run.id

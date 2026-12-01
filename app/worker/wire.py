@@ -15,6 +15,7 @@ from app.core.human import (
     RequestKind,
     RequestStatus,
 )
+from app.core.mailbox import MailMessage, MessageType
 from app.core.states import Stage
 from app.worker.client import JobSpec, StageReport
 
@@ -30,6 +31,16 @@ def job_to_json(job: JobSpec) -> Json:
 
 def job_from_json(data: Json) -> JobSpec:
     return JobSpec(**{**data, "entry_stage": Stage(data["entry_stage"]), "config": dict(data["config"])})
+
+
+def mail_to_json(mail: MailMessage) -> Json:
+    return {"id": mail.id, "type": mail.type.value, "body": mail.body, "sender": mail.sender}
+
+
+def mail_from_json(data: Json) -> MailMessage:
+    return MailMessage(
+        id=int(data["id"]), type=MessageType(data["type"]), body=str(data["body"]), sender=str(data["sender"])
+    )
 
 
 def report_to_json(report: StageReport) -> Json:

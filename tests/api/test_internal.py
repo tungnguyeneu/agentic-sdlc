@@ -77,3 +77,44 @@ def test_internal_errors(client: TestClient, session_factory: sessionmaker[Sessi
     lines = [{"stage": None, "level": "info", "text": "x"}] * 501
     assert client.post(f"{base}/logs", json=lines, headers=h).status_code == 422
     assert client.post(f"{base}/finish", json={"status": "RUNNING"}, headers=h).status_code == 409
+
+
+def test_internal_mailbox_pause_and_next(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    from app.core.mailbox import MessageType
+    from app.core.mailbox_service import MailboxService
+
+    rid = claimed_run(session_factory)
+    h = _auth(_token(session_factory, rid))
+    base = f"/internal/runs/{rid}"
+    with session_scope(session_factory) as s:
+        wi = RunService(s).get_run(rid).job.work_item_id
+        mid = MailboxService(s).post(wi, MessageType.INFO, "use UTC", actor="me").id
+    got = client.get(f"{base}/messages", params={"types": "pause,resume"}, headers=h).json()
+    assert got == []
+    got = client.get(f"{base}/messages", params={"types": "info", "wait": 0}, headers=h).json()
+    assert got == [{"id": mid, "type": "info", "body": "use UTC", "sender": "me"}]
+    assert client.get(f"{base}/messages", params={"types": "shout"}, headers=h).status_code == 422
+    assert client.get(f"{base}/messages", params={"types": "info", "wait": 31}, headers=h).status_code == 422
+    settle = {"applied": True, "note": "shown"}
+    assert client.post(f"{base}/messages/{mid}", json=settle, headers=h).status_code == 200
+    assert client.post(f"{base}/messages/{mid}", json=settle, headers=h).status_code == 409
+    assert client.post(f"{base}/messages/9999", json=settle, headers=h).status_code == 404
+    assert client.post(f"{base}/pause", json={"paused": True}, headers=h).status_code == 200
+    assert client.get(f"/api/runs/{rid}").json()["status"] == "PAUSED"
+    assert client.post(f"{base}/pause", json={"paused": False}, headers=h).status_code == 200
+    assert client.post(f"{base}/finish", json={"status": "DONE"}, headers=h).status_code == 200
+    # The ended run's worker may still wait for the next job of its work item.
+    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": None}
+    with session_scope(session_factory) as s:
+        follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
+    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).json() == {"run_id": follow}
+    assert client.get(f"/api/runs/{follow}").json()["status"] == "RUNNING"
+    assert client.get(f"/internal/runs/{follow}/job", headers=h).status_code == 200  # same token, new run
+    assert client.post(f"{base}/next", json={"wait": 0}, headers=h).status_code == 401  # the token moved
+
+
+def test_internal_next_refuses_failed_run(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    h = _auth(_token(session_factory, rid))
+    assert client.post(f"/internal/runs/{rid}/finish", json={"status": "FAILED"}, headers=h).status_code == 200
+    assert client.post(f"/internal/runs/{rid}/next", json={"wait": 0}, headers=h).status_code == 409

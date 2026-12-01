@@ -32,6 +32,7 @@ from app.core.human import (
     allowed_reentry,
     required_approvals,
 )
+from app.core.mailbox import MailMessage, MessageType
 from app.core.repo_config import RepoConfig, load_repo_config
 from app.core.states import PIPELINE, RunStatus, Stage, stages_from
 from app.gates.base import GateResult
@@ -262,6 +263,18 @@ class _FlaggingClient:
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         return self.inner.open_pr(run_id, title=title, body=body)
+
+    def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        return self.inner.messages(run_id, types=types, wait_s=wait_s)
+
+    def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
+        self.inner.settle_message(run_id, message_id, applied=applied, note=note)
+
+    def set_paused(self, run_id: int, paused: bool) -> None:
+        self.inner.set_paused(run_id, paused)
+
+    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
+        return self.inner.next_run(run_id, wait_s=wait_s)
 
 
 def _sha256(content: bytes) -> str:

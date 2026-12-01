@@ -97,7 +97,7 @@ def test_put_artifact_and_finish_validation(session_factory: sessionmaker[Sessio
     for bad in ("../x", ".hidden", "a/b", "", "x" * 101):
         with pytest.raises(ValueError):
             client.put_artifact(rid, bad, b"")
-    for status in (RunStatus.RUNNING, RunStatus.QUEUED, RunStatus.CANCELLED):
+    for status in (RunStatus.RUNNING, RunStatus.QUEUED, RunStatus.PAUSED):
         with pytest.raises(ValueError):
             client.finish_run(rid, status)
     assert load(session_factory, rid).status == RunStatus.RUNNING
@@ -294,3 +294,141 @@ def test_get_job_carries_kind(session_factory: sessionmaker[Session]) -> None:
         follow = service.create_follow_up(wi, request_text="more", actor="me").id
     job = client.get_job(follow)
     assert (job.kind, job.request_text, job.work_item_id) == ("follow_up", "more", wi)
+
+
+def _post(factory: sessionmaker[Session], run_id: int, type: str, body: str = "") -> int:
+    from app.core.mailbox import MessageType
+    from app.core.mailbox_service import MailboxService
+
+    with session_scope(factory) as s:
+        wi = RunService(s).get_run(run_id).job.work_item_id
+        return MailboxService(s).post(wi, MessageType(type), body, actor="me").id
+
+
+def test_messages_long_poll_and_settle(session_factory: sessionmaker[Session]) -> None:
+    from app.core.mailbox import MessageType
+    from app.db.models import Message
+
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    assert client.messages(rid, types=frozenset(MessageType)) == []
+    threading.Timer(0.3, lambda: _post(session_factory, rid, "info", "use UTC")).start()
+    (mail,) = client.messages(rid, types=frozenset({MessageType.INFO}), wait_s=2)
+    assert (mail.type, mail.body, mail.sender) == (MessageType.INFO, "use UTC", "me")
+    client.settle_message(rid, mail.id, applied=True, note="shown to the tests agent")
+    with session_scope(session_factory) as s:
+        row = s.get(Message, mail.id)
+        assert row is not None and (row.status, row.note, row.run_id) == ("applied", "shown to the tests agent", rid)
+    _post(session_factory, rid, "pause")
+    assert client.messages(rid, types=frozenset({MessageType.INFO}), wait_s=0.2) == []  # pause stays pending
+
+
+def test_messages_wait_ends_when_stopping(session_factory: sessionmaker[Session]) -> None:
+    from app.core.mailbox import MessageType
+    from app.worker.human import RunEnded
+
+    rid = claimed_run(session_factory)
+    stop = threading.Event()
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"), stop=stop)
+    threading.Timer(0.2, stop.set).start()
+    with pytest.raises(RunEnded):
+        client.messages(rid, types=frozenset({MessageType.RESUME}), wait_s=10)
+
+
+def test_set_paused(session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client.set_paused(rid, True)
+    assert load(session_factory, rid).status == RunStatus.PAUSED
+    client.set_paused(rid, False)
+    assert load(session_factory, rid).status == RunStatus.RUNNING
+
+
+def test_finish_run_cancelled(session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    client.finish_run(rid, RunStatus.CANCELLED, "cancelled by me")
+    run = load(session_factory, rid)
+    assert (run.status, run.error) == (RunStatus.CANCELLED, "cancelled by me")
+
+
+def test_next_run_claims_same_work_item(session_factory: sessionmaker[Session]) -> None:
+    rid = claimed_run(session_factory)
+    other = queue_run(session_factory, "file:///other.git")  # another work item: never taken
+    client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        service.issue_worker_token(rid)
+        service.transition(rid, RunStatus.DONE, actor="worker")
+        wi = service.get_run(rid).job.work_item_id
+    assert client.next_run(rid, wait_s=0.3) is None
+
+    def follow() -> None:
+        with session_scope(session_factory) as s:
+            RunService(s).create_follow_up(wi, request_text="more", actor="me")
+
+    threading.Timer(0.3, follow).start()
+    new = client.next_run(rid, wait_s=3)
+    assert new is not None and new != other
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        old_run, new_run = service.get_run(rid), service.get_run(new)
+        assert new_run.status == RunStatus.RUNNING and new_run.job.work_item_id == wi
+        assert new_run.worker_token_hash is not None
+        assert old_run.worker_token_hash is None  # the token moved: one live run per token
+    assert load(session_factory, other).status == RunStatus.QUEUED
+
+
+def _two_jobs(factory: sessionmaker[Session]) -> tuple[int, int]:
+    first = queue_run(factory, url="http://localhost:3000/sdlc/r.git")
+    with session_scope(factory) as s:
+        service = RunService(s)
+        service.transition(first, RunStatus.RUNNING, actor="system")
+    return first, 0
+
+
+def test_open_pr_composes_job_sections(session_factory: sessionmaker[Session]) -> None:
+    from app.db.models import Job
+
+    scm = _FakeScm()
+    first, _ = _two_jobs(session_factory)
+    client = InProcessControlPlaneClient(
+        session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
+    )
+    client.open_pr(first, title="Add greeting", body="first section")
+    assert scm.calls[-1][3:] == ("Add greeting", "first section")  # one job: the body as before
+    client.finish_run(first, RunStatus.DONE)
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        wi = service.get_run(first).job.work_item_id
+        second = service.create_follow_up(wi, request_text="more", actor="me").id
+        service.transition(second, RunStatus.RUNNING, actor="system")
+    client.open_pr(second, title="Add farewell", body="second section")
+    title, body = scm.calls[-1][3:]
+    assert title == "Add greeting"
+    assert body == "# Job 1 (initial)\n\nfirst section\n\n---\n\n# Job 2 (follow_up)\n\nsecond section"
+    with session_scope(session_factory) as s:
+        job = RunService(s).get_run(second).job
+        assert (job.pr_title, job.pr_section) == ("Add farewell", "second section")
+        assert s.get(Job, RunService(s).get_run(first).job_id).pr_section == "first section"  # type: ignore[union-attr]
+
+
+def test_pr_body_cap_keeps_newest(session_factory: sessionmaker[Session]) -> None:
+    scm = _FakeScm()
+    first, _ = _two_jobs(session_factory)
+    client = InProcessControlPlaneClient(
+        session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
+    )
+    client.open_pr(first, title="t1", body="A" * 35_000)
+    client.finish_run(first, RunStatus.DONE)
+    with session_scope(session_factory) as s:
+        service = RunService(s)
+        wi = service.get_run(first).job.work_item_id
+        second = service.create_follow_up(wi, request_text="more", actor="me").id
+        service.transition(second, RunStatus.RUNNING, actor="system")
+    client.open_pr(second, title="t2", body="B" * 35_000)
+    body = scm.calls[-1][4]
+    assert len(body) <= 60_000
+    assert body.endswith("# Job 2 (follow_up)\n\n" + "B" * 35_000)
+    assert body.startswith("# Job 1 (initial)\n\n" + "A" * 100)
+    assert body.count("A") < 35_000

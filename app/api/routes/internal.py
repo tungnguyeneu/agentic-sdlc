@@ -13,13 +13,15 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.schemas import MAX_ID
+from app.core.approvals import NotPending
+from app.core.mailbox import MessageType
 from app.core.runs import InvalidToken, NotFound, RunService
 from app.core.states import InvalidTransition, RunStatus, Stage
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import ScmError
 from app.worker.human import RunEnded
-from app.worker.wire import job_to_json, reply_to_json, report_from_json, request_from_json
+from app.worker.wire import job_to_json, mail_to_json, reply_to_json, report_from_json, request_from_json
 
 router = APIRouter(prefix="/internal/runs/{run_id}", tags=["internal"])
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
@@ -27,17 +29,13 @@ MAX_LOG_LINES = 500
 MAX_WAIT_S = 30
 
 
-def worker_run(
-    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
-    request: Request,
-    authorization: Annotated[str | None, Header()] = None,
-) -> int:
+def _check(run_id: int, request: Request, authorization: str | None, ended_ok: frozenset[RunStatus]) -> int:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="run token required")
     try:
         with session_scope(request.app.state.session_factory) as s:
-            RunService(s).check_worker_token(run_id, token)
+            RunService(s).check_worker_token(run_id, token, ended_ok=ended_ok)
     except InvalidToken as exc:
         raise HTTPException(status_code=401, detail="invalid run token") from exc
     except InvalidTransition as exc:
@@ -45,7 +43,25 @@ def worker_run(
     return run_id
 
 
+def worker_run(
+    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> int:
+    return _check(run_id, request, authorization, frozenset())
+
+
+def done_worker_run(
+    run_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> int:
+    """For `/next` only: the worker of a run that ended DONE may wait for the next job of its work item."""
+    return _check(run_id, request, authorization, frozenset({RunStatus.DONE}))
+
+
 RunDep = Annotated[int, Depends(worker_run)]
+DoneRunDep = Annotated[int, Depends(done_worker_run)]
 
 
 def _client(request: Request) -> InProcessControlPlaneClient:
@@ -62,7 +78,7 @@ def _errors() -> Iterator[None]:
         yield
     except NotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (InvalidTransition, ValueError) as exc:
+    except (InvalidTransition, NotPending, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ScmError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -84,6 +100,26 @@ class FinishIn(BaseModel):
 class PrIn(BaseModel):
     title: str
     body: str
+
+
+class SettleIn(BaseModel):
+    applied: bool
+    note: str = Field("", max_length=20_000)
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+class NextIn(BaseModel):
+    wait: float = Field(0, ge=0, le=MAX_WAIT_S)
+
+
+def _types(raw: str) -> frozenset[MessageType]:
+    try:
+        return frozenset(MessageType(t) for t in raw.split(",") if t)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"unknown message type in {raw!r}") from exc
 
 
 @router.get("/job")
@@ -176,3 +212,37 @@ def human_reply(
 def open_pr(run_id: RunDep, body: PrIn, client: ClientDep) -> dict[str, str | None]:
     with _errors():
         return {"url": client.open_pr(run_id, title=body.title, body=body.body)}
+
+
+@router.get("/messages")
+def messages(
+    run_id: RunDep,
+    client: ClientDep,
+    types: Annotated[str, Query(max_length=200)],
+    wait: Annotated[float, Query(ge=0, le=MAX_WAIT_S)] = 0,
+) -> list[dict[str, Any]]:
+    wanted = _types(types)
+    with _errors():
+        return [mail_to_json(m) for m in client.messages(run_id, types=wanted, wait_s=wait)]
+
+
+@router.post("/messages/{message_id}")
+def settle_message(
+    run_id: RunDep, message_id: Annotated[int, Path(ge=1, le=MAX_ID)], body: SettleIn, client: ClientDep
+) -> dict[str, str]:
+    with _errors():
+        client.settle_message(run_id, message_id, applied=body.applied, note=body.note)
+    return {"status": "ok"}
+
+
+@router.post("/pause")
+def set_paused(run_id: RunDep, body: PauseIn, client: ClientDep) -> dict[str, str]:
+    with _errors():
+        client.set_paused(run_id, body.paused)
+    return {"status": "ok"}
+
+
+@router.post("/next")
+def next_run(run_id: DoneRunDep, body: NextIn, client: ClientDep) -> dict[str, int | None]:
+    with _errors():
+        return {"run_id": client.next_run(run_id, wait_s=body.wait)}

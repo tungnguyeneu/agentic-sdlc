@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from app.core.human import HumanReply, HumanRequest
+from app.core.mailbox import MailMessage, MessageType
 from app.core.states import RunStatus, Stage
 
 
@@ -55,7 +56,7 @@ class ControlPlaneClient(Protocol):
         ...
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
-        """`status` is DONE, FAILED or ESCALATED."""
+        """`status` is DONE, FAILED, ESCALATED, or CANCELLED (a mailbox `cancel`)."""
         ...
 
     def request_human(self, run_id: int, request: HumanRequest) -> int:
@@ -69,4 +70,22 @@ class ControlPlaneClient(Protocol):
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         """Create or update the PR for the run branch (control plane token); the run moves to PR_OPEN.
         Returns the PR URL, or None when no Git host API is configured or the repository is not on it."""
+        ...
+
+    def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        """Deliver the work item's pending messages of these types to this run, oldest first; when there are none,
+        wait up to `wait_s` seconds (at most 30) for one. Every delivered message must be settled."""
+        ...
+
+    def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
+        """A delivered message is applied or rejected; the note says what it did or why not."""
+        ...
+
+    def set_paused(self, run_id: int, paused: bool) -> None:
+        """A mailbox `pause` moves the run RUNNING -> PAUSED; `resume` moves it back."""
+        ...
+
+    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
+        """After this run ended DONE: wait up to `wait_s` seconds for a QUEUED run of the same work item and claim it
+        for this worker (the run token moves to it). Returns its id, or None."""
         ...

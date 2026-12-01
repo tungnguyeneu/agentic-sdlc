@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.human import HumanDecision, HumanReply, HumanRequest, RequestStatus
+from app.core.mailbox import MailMessage, MessageType
 from app.core.states import RunStatus, Stage
 from app.worker.client import JobSpec, StageReport
 from app.workspace.base import ChangedPath
@@ -25,12 +26,19 @@ class RecordingClient:
         autonomy: str = "supervised",
         decisions: list[Scripted] | None = None,
         pr_url: str | None = "http://localhost:3000/sdlc/r/pulls/1",
+        kind: str = "initial",
+        mail_after: Mapping[Stage | None, list[MailMessage]] | None = None,
     ) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.decisions = list(decisions or [])  # scripted replies, consumed in order
         self.requests: list[HumanRequest] = []
         self.opened: list[tuple[str, str]] = []
         self.pr_url = pr_url
+        # Scripted mailbox: the messages under a stage are posted once that stage finished (None: before the run).
+        self.mail_after = {stage: list(mail) for stage, mail in (mail_after or {}).items()}
+        self.mailbox: list[MailMessage] = list(self.mail_after.pop(None, []))
+        self.settled: list[tuple[int, bool, str]] = []
+        self.paused: list[bool] = []
         self.job = JobSpec(
             run_id=1,
             job_id=1,
@@ -42,6 +50,7 @@ class RecordingClient:
             entry_stage=entry_stage,
             config=config or {},
             autonomy=autonomy,
+            kind=kind,
         )
 
     def get_job(self, run_id: int) -> JobSpec:
@@ -53,6 +62,7 @@ class RecordingClient:
 
     def stage_finished(self, run_id: int, report: StageReport) -> None:
         self.calls.append(("stage_finished", (run_id, report)))
+        self.mailbox.extend(self.mail_after.pop(report.stage, []))
 
     def log(self, run_id: int, stage: Stage | None, level: str, text: str) -> None:
         self.calls.append(("log", (run_id, stage, level, text)))
@@ -87,6 +97,24 @@ class RecordingClient:
         self.calls.append(("open_pr", (run_id, title, body)))
         self.opened.append((title, body))
         return self.pr_url
+
+    def messages(self, run_id: int, *, types: frozenset[MessageType], wait_s: float = 0.0) -> list[MailMessage]:
+        self.calls.append(("messages", (run_id, types, wait_s)))
+        out = [m for m in self.mailbox if m.type in types]
+        self.mailbox = [m for m in self.mailbox if m.type not in types]
+        return out
+
+    def settle_message(self, run_id: int, message_id: int, *, applied: bool, note: str) -> None:
+        self.calls.append(("settle_message", (run_id, message_id, applied, note)))
+        self.settled.append((message_id, applied, note))
+
+    def set_paused(self, run_id: int, paused: bool) -> None:
+        self.calls.append(("set_paused", (run_id, paused)))
+        self.paused.append(paused)
+
+    def next_run(self, run_id: int, *, wait_s: float) -> int | None:
+        self.calls.append(("next_run", (run_id, wait_s)))
+        return None
 
     def names(self, method: str) -> list[tuple[Any, ...]]:
         return [args for name, args in self.calls if name == method]

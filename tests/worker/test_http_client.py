@@ -219,3 +219,42 @@ def test_log_buffer_is_thread_safe(tmp_path: Path) -> None:
     client.close()
     assert sorted(received, key=lambda t: int(t.split()[1])) == [f"line {i}" for i in range(3000)]
     assert received == [f"line {i}" for i in range(3000)]  # in order, too
+
+
+def test_http_mailbox_pause_next_round_trip(
+    sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    from app.core.mailbox import MessageType
+    from app.core.mailbox_service import MailboxService
+
+    rid = claimed_run(session_factory)
+    client = _client(session_factory, rid, tmp_path, _app(sqlite_url, session_factory, tmp_path))
+    with session_scope(session_factory) as s:
+        wi = RunService(s).get_run(rid).job.work_item_id
+        MailboxService(s).post(wi, MessageType.INFO, "use UTC", actor="me")
+    (mail,) = client.messages(rid, types=frozenset({MessageType.INFO, MessageType.PAUSE}), wait_s=1)
+    assert (mail.type, mail.body, mail.sender) == (MessageType.INFO, "use UTC", "me")
+    client.settle_message(rid, mail.id, applied=False, note="no agent stage ran after it")
+    client.set_paused(rid, True)
+    with session_scope(session_factory) as s:
+        assert RunService(s).get_run(rid).status == RunStatus.PAUSED
+    client.set_paused(rid, False)
+    client.finish_run(rid, RunStatus.DONE)
+    assert client.next_run(rid, wait_s=0) is None
+    with session_scope(session_factory) as s:
+        follow = RunService(s).create_follow_up(wi, request_text="more", actor="me").id
+    assert client.next_run(rid, wait_s=1) == follow
+    following = client.for_run(follow)
+    assert following.get_job(follow).run_id == follow
+    following.finish_run(follow, RunStatus.CANCELLED, "cancelled by me")
+    with session_scope(session_factory) as s:
+        assert RunService(s).get_run(follow).status == RunStatus.CANCELLED
+
+
+def test_http_messages_interrupted_when_stopping(tmp_path: Path) -> None:
+    from app.core.mailbox import MessageType
+
+    _, stopping = _recording({"messages": httpx.Response(503, json={"detail": "control plane stopping"})})
+    client = HttpControlPlaneClient("http://cp", 1, _token_file(tmp_path), http=stopping)
+    with pytest.raises(RunEnded):
+        client.messages(1, types=frozenset({MessageType.RESUME}), wait_s=1)

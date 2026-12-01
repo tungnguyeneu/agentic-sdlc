@@ -85,6 +85,14 @@ def test_pr_text_template() -> None:
     assert title.startswith("y") and len(title) <= 72
 
 
+def test_pr_text_notes() -> None:
+    job = RecordingClient().job
+    _, body = pr_text(job, None, {}, [], [], notes=["use UTC", "## not a heading\nsecond line"])
+    assert "## Notes from humans\n\n- use UTC\n- ## not a heading second line" in body
+    _, plain = pr_text(job, None, {}, [], [])
+    assert "Notes from humans" not in plain
+
+
 def test_pr_stage_pushes_after_approval(tmp_path: Path) -> None:
     status, client, remote = _run(tmp_path, [approve(), approve(), approve()])
     assert status is RunStatus.DONE
