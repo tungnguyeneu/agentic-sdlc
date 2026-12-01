@@ -6,10 +6,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.approvals import ApprovalService
-from app.core.human import Decision, HumanRequest, RequestKind
 from app.core.runs import RunService
-from app.core.states import RunStatus, Stage
 from app.db.session import session_scope
+from sdlc_contract.human import Decision, HumanRequest, RequestKind
+from sdlc_contract.states import RunStatus, Stage
 from tests.api.conftest import make_repo
 
 D = Decision

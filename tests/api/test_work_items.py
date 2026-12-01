@@ -2,8 +2,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
-from app.core.states import RunStatus
 from app.db.session import session_scope
+from sdlc_contract.states import RunStatus
 from tests.api.conftest import make_repo
 
 

@@ -17,6 +17,7 @@ dependencies = [
     "openhands-sdk==1.65.0",
     "openhands-tools==1.65.0",
     "pyyaml>=6.0.4",
+    "sdlc-contract",
 ]
 
 [dependency-groups]
@@ -32,6 +33,12 @@ dev = [
 [tool.uv]
 package = false
 
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+sdlc-contract = { workspace = true }
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"
@@ -40,13 +47,18 @@ extend-exclude = ["docs"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests", "sdlc_contract", "sdlc_control_plane", "sdlc_worker", "sdlc_worker_java"]
+
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app"]
+files = ["app", "packages/contract/src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages"]
+addopts = ["--import-mode=importlib"]
+pythonpath = ["."]
 markers = [
     "postgres: needs SDLC_TEST_DATABASE_URL",
     "java: needs a JDK 21 and network access to Maven Central and Gradle; runs only with SDLC_JAVA_TESTS=1",

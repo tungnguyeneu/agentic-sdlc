@@ -5,10 +5,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from app.core.human import Decision, RequestKind, RequestStatus
-from app.core.mailbox import BODY_REQUIRED, MAX_BODY_CHARS, MessageStatus, MessageType
-from app.core.states import RunStatus, Stage
-from app.core.validation import validate_branch_name, validate_repo_url
+from sdlc_contract.human import Decision, RequestKind, RequestStatus
+from sdlc_contract.mailbox import BODY_REQUIRED, MAX_BODY_CHARS, MessageStatus, MessageType
+from sdlc_contract.states import RunStatus, Stage
+from sdlc_contract.validation import validate_branch_name, validate_repo_url
 
 MAX_ID = 2**31 - 1
 DbId = Annotated[int, Field(ge=1, le=MAX_ID)]

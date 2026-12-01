@@ -7,9 +7,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.agents.plan import PlanDoc
 from app.core.approvals import ApprovalService, InvalidDecision, NotPending, to_decision, to_request
-from app.core.human import (
+from app.core.runs import RunService
+from app.db.models import Artifact, AuditEvent, WorkItem
+from app.db.session import session_scope
+from sdlc_contract.human import (
     Decision,
     HumanDecision,
     HumanRequest,
@@ -17,10 +19,8 @@ from app.core.human import (
     RequestKind,
     RequestStatus,
 )
-from app.core.runs import RunService
-from app.core.states import InvalidTransition, RunStatus, Stage
-from app.db.models import Artifact, AuditEvent, WorkItem
-from app.db.session import session_scope
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import InvalidTransition, RunStatus, Stage
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 D = Decision

@@ -10,10 +10,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.main import create_app
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import RunStatus
 from app.db.models import Artifact
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
+from sdlc_contract.states import RunStatus
 from tests.api.conftest import make_repo
 
 

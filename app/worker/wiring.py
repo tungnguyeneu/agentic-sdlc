@@ -9,10 +9,8 @@ import time
 from collections.abc import Callable
 
 from app.core.settings import Settings
-from app.core.states import RunStatus
 from app.stacks.registry import get_pack
 from app.worker.agent_stages import AgentStageDeps, make_agent_handlers
-from app.worker.client import ControlPlaneClient
 from app.worker.gating import (
     make_formatter,
     make_gate_runner,
@@ -25,6 +23,8 @@ from app.worker.human import HumanLoop
 from app.worker.pipeline import run_worker
 from app.worker.publish import Publisher
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.client import ControlPlaneClient
+from sdlc_contract.states import RunStatus
 
 WorkerFn = Callable[[int, ControlPlaneClient], RunStatus]
 MAX_NEXT_WAIT_S = 30.0

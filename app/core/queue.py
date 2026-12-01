@@ -10,10 +10,10 @@ from typing import Any
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, aliased
 
-from app.core.clock import utcnow
 from app.core.runs import RunService
-from app.core.states import ACTIVE, RunStatus
 from app.db.models import Job, Run, WorkItem
+from sdlc_contract.clock import utcnow
+from sdlc_contract.states import ACTIVE, RunStatus
 
 SYSTEM = "system"
 

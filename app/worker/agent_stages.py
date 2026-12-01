@@ -12,17 +12,17 @@ from pathlib import Path
 from typing import Protocol, TypedDict
 
 from app.agents.base import AgentEvent, AgentResult, AgentRunner
-from app.agents.plan import PlanDoc
 from app.agents.profiles import load_profile
 from app.agents.review import ReviewDoc
-from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.plan import PLAN_PATH, check_plan, plan_protected
 from app.gates.process import CommandResult
 from app.gates.review import review_verdict
 from app.stacks.base import StackPack
-from app.worker.client import StageReport
 from app.worker.pipeline import AgentQuestion, StageContext, StageHandler, StageOutcome
+from sdlc_contract.client import StageReport
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import Stage
 
 RunnerFactory = Callable[[StageContext, str], AgentRunner]
 REVIEW_ATTEMPTS = 2  # a reviewer that finishes without submitting gets one fresh retry (M5 design decision 5)

@@ -15,14 +15,14 @@ from pydantic import BaseModel, Field
 
 from app.api.schemas import MAX_ID
 from app.core.approvals import NotPending
-from app.core.mailbox import MessageType
 from app.core.runs import InvalidToken, NotFound, RunService
-from app.core.states import InvalidTransition, RunStatus, Stage
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import ScmError
-from app.worker.human import RunEnded
-from app.worker.wire import job_to_json, mail_to_json, reply_to_json, report_from_json, request_from_json
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.mailbox import MessageType
+from sdlc_contract.states import InvalidTransition, RunStatus, Stage
+from sdlc_contract.wire import job_to_json, mail_to_json, reply_to_json, report_from_json, request_from_json
 
 router = APIRouter(prefix="/internal/runs/{run_id}", tags=["internal"])
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024

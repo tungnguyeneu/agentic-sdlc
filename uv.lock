@@ -8,6 +8,12 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 
+[manifest]
+members = [
+    "agentic-sdlc",
+    "sdlc-contract",
+]
+
 [[package]]
 name = "agent-client-protocol"
 version = "1.0.0"
@@ -36,6 +42,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
+    { name = "sdlc-contract" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -62,6 +69,7 @@ requires-dist = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "sdlc-contract", editable = "packages/contract" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -7312,6 +7320,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/ec/bb/e69e5e628d43f118e
 wheels = [
     { url = "https://files.pythonhosted.org/packages/6e/bf/c5205d480307bef660e56544b9e3d7ff687da776abb30c9cb3f330887570/screeninfo-0.8.1-py3-none-any.whl", hash = "sha256:e97d6b173856edcfa3bd282f81deb528188aff14b11ec3e195584e7641be733c", size = 12907, upload-time = "2022-09-09T11:35:21.351Z" },
 ]
+
+[[package]]
+name = "sdlc-contract"
+version = "0.1.0"
+source = { editable = "packages/contract" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic" }]
 
 [[package]]
 name = "six"

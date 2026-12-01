@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from app.core.states import Stage
+from sdlc_contract.states import Stage
 
 GateName = Literal["build", "style", "coverage"]
 

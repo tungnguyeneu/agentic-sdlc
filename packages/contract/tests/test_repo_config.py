@@ -1,6 +1,6 @@
 import pytest
 
-from app.core.repo_config import InvalidRepoConfig, load_repo_config
+from sdlc_contract.repo_config import InvalidRepoConfig, load_repo_config
 
 
 def test_defaults() -> None:
@@ -29,7 +29,7 @@ def test_invalid(raw: dict[str, object]) -> None:
 
 
 def test_repo_config_budgets_formatter_and_new_caps() -> None:
-    from app.core.repo_config import InvalidRepoConfig, load_repo_config
+    from sdlc_contract.repo_config import InvalidRepoConfig, load_repo_config
 
     config = load_repo_config({})
     assert config.budgets.max_tokens == 2_000_000
@@ -50,7 +50,7 @@ def test_repo_config_coverage_branches_default_false() -> None:
 
 
 def test_default_project_key() -> None:
-    from app.core.repo_config import default_project_key
+    from sdlc_contract.repo_config import default_project_key
 
     assert default_project_key("file:///tmp/x/spring-sample.git") == "spring-sample"
     assert default_project_key("https://h/o/my repo") == "my-repo"

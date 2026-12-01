@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from app.core.states import RunStatus, Stage
-from app.worker.client import StageReport
 from app.worker.pipeline import StageContext, run_worker
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.client import StageReport
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import RecordingClient
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote, run_git
 
@@ -141,8 +141,8 @@ def test_plan_file_protected_after_plan_stage(tmp_path: Path) -> None:
 
 
 def test_checkpoint_before(tmp_path: Path) -> None:
-    from app.core.repo_config import RepoConfig
     from app.worker.pipeline import _Paths, _RunLoop
+    from sdlc_contract.repo_config import RepoConfig
 
     client, factory, _ = _setup(tmp_path)
     job = client.get_job(1)
@@ -161,8 +161,8 @@ def test_checkpoint_before(tmp_path: Path) -> None:
 
 
 def test_descends_survives_cycles(tmp_path: Path) -> None:
-    from app.core.repo_config import RepoConfig
     from app.worker.pipeline import _Paths, _RunLoop
+    from sdlc_contract.repo_config import RepoConfig
 
     client, factory, _ = _setup(tmp_path)
     job = client.get_job(1)

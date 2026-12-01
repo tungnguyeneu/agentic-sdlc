@@ -6,9 +6,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.agents.plan import PlanDoc
-from app.core.states import Stage
 from app.gates.base import GateResult
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import Stage
 
 PLAN_PATH = ".sdlc/plan.json"
 MAX_PLAN_BYTES = 256 * 1024

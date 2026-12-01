@@ -9,14 +9,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.queue import claim_next_run
 from app.core.runs import RunService
-from app.core.states import RunStatus
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
-from app.worker.client import ControlPlaneClient
 from app.worker.pipeline import run_worker
 from app.worker.publish import Publisher
 from app.worker.wiring import with_idle_reuse
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.client import ControlPlaneClient
+from sdlc_contract.states import RunStatus
 from tests.launcher.helpers import claimed_run, load, queue_run, remote_url
 
 

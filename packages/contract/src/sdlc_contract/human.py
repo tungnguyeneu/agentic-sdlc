@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from app.core.states import PIPELINE, RunStatus, Stage
+from sdlc_contract.states import PIPELINE, RunStatus, Stage
 
 
 class RequestKind(StrEnum):

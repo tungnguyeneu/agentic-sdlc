@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 
 from app.core.settings import get_settings
-from app.core.states import RunStatus
 from app.db.session import make_engine, make_session_factory
 from app.worker.main import main
+from sdlc_contract.states import RunStatus
 from tests.launcher.helpers import load, queue_run, remote_url
 
 

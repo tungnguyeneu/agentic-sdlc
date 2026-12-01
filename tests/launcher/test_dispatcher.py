@@ -2,8 +2,8 @@ import time
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.states import RunStatus
 from app.launcher.dispatcher import Dispatcher
+from sdlc_contract.states import RunStatus
 from tests.launcher.helpers import claimed_run, load, queue_run
 
 
@@ -71,10 +71,10 @@ def test_dispatcher_tick_expires(session_factory: sessionmaker[Session]) -> None
     from datetime import timedelta
 
     from app.core.approvals import ApprovalService
-    from app.core.clock import utcnow
-    from app.core.human import Decision, HumanRequest, RequestKind
-    from app.core.states import Stage
     from app.db.session import session_scope
+    from sdlc_contract.clock import utcnow
+    from sdlc_contract.human import Decision, HumanRequest, RequestKind
+    from sdlc_contract.states import Stage
 
     rid = claimed_run(session_factory)
     with session_scope(session_factory) as s:

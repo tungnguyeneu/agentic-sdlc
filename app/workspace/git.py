@@ -4,10 +4,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from app.core.validation import validate_branch_name, validate_repo_url
 from app.workspace.askpass import write_askpass
 from app.workspace.base import ChangedPath
 from app.workspace.gitcmd import SAFE_CONFIG, git, git_env
+from sdlc_contract.validation import validate_branch_name, validate_repo_url
 
 
 def _decode(raw: bytes) -> str:

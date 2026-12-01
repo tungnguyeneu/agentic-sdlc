@@ -1,7 +1,7 @@
 import pytest
 
-from app.core.clock import utcnow
-from app.core.states import (
+from sdlc_contract.clock import utcnow
+from sdlc_contract.states import (
     ACTIVE,
     PIPELINE,
     TERMINAL,

@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 
 from app.agents.base import AgentResult, AgentUsage
-from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.plan import PLAN_PATH
 from app.stacks.java import JavaPack
 from app.worker.agent_stages import AgentStageDeps, make_agent_handlers
-from app.worker.client import StageReport
 from app.worker.pipeline import StageContext, StageOutcome
+from sdlc_contract.client import StageReport
+from sdlc_contract.states import Stage
 from tests.gates.test_plan_gate import VALID
 from tests.worker.agent_fakes import FakeRunner
 from tests.worker.fakes import FakeWorkspace, RecordingClient
@@ -165,7 +165,7 @@ def _formatter_deps(runner: FakeRunner, calls: list[str], exit_code: int | None 
 def _implement_ctx(tmp_path: Path, *, formatter: str = "none", feedback: str | None = None) -> StageContext:
     from dataclasses import replace
 
-    from app.core.repo_config import load_repo_config
+    from sdlc_contract.repo_config import load_repo_config
 
     ctx = _ctx(tmp_path, Stage.IMPLEMENT, feedback=feedback)
     _write_plan(VALID)(ctx.workspace.root)  # type: ignore[operator]
@@ -230,7 +230,7 @@ def test_tests_stage_formats_before_red_check(tmp_path: Path) -> None:
     touching src/test (protected there), which would fail the diff gate."""
     from dataclasses import replace
 
-    from app.core.repo_config import load_repo_config
+    from sdlc_contract.repo_config import load_repo_config
 
     calls: list[str] = []
     red = FakeRedGate()

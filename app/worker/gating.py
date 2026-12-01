@@ -12,11 +12,8 @@ from openhands.sdk.llm import LLM
 
 from app.agents.base import AgentUsage
 from app.agents.openhands.runner import OpenHandsRunner
-from app.agents.secrets import read_secret_file
 from app.agents.triage import MAX_TRIAGE_DIFF_CHARS, Triage, classify_failure
-from app.core.repo_config import default_project_key
 from app.core.settings import Settings
-from app.core.states import Stage
 from app.gates.base import GateResult
 from app.gates.gates import GateContext, run_build_gate, run_coverage_gate, run_style_gate
 from app.gates.process import CommandResult, build_env, run_command
@@ -26,6 +23,9 @@ from app.gates.sonar_api import SonarClient
 from app.stacks.base import GateName, StackPack
 from app.worker.pipeline import GateRunner, StageContext, TriageFn
 from app.worker.workspaces import repo_cache_dir
+from sdlc_contract.repo_config import default_project_key
+from sdlc_contract.secrets import read_secret_file
+from sdlc_contract.states import Stage
 
 _GATES: dict[Stage, tuple[GateName, Callable[[GateContext], GateResult]]] = {
     Stage.BUILD: ("build", run_build_gate),

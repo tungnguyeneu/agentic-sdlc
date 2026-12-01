@@ -6,7 +6,8 @@ Pure: shared by `HttpControlPlaneClient` (worker) and `app/api/routes/internal.p
 from dataclasses import asdict
 from typing import Any
 
-from app.core.human import (
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.human import (
     Decision,
     HumanDecision,
     HumanReply,
@@ -15,9 +16,8 @@ from app.core.human import (
     RequestKind,
     RequestStatus,
 )
-from app.core.mailbox import MailMessage, MessageType
-from app.core.states import Stage
-from app.worker.client import JobSpec, StageReport
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import Stage
 
 Json = dict[str, Any]
 

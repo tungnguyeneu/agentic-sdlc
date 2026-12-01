@@ -5,12 +5,12 @@ from typing import Any
 
 import pytest
 
-from app.core.human import Decision, HumanDecision, RequestKind
-from app.core.states import RunStatus, Stage
-from app.worker.client import JobSpec, StageReport
 from app.worker.human import HumanLoop
 from app.worker.pipeline import MAX_QUESTIONS_PER_STAGE, AgentQuestion, StageContext, StageOutcome, run_worker
 from app.workspace.base import Workspace
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.human import Decision, HumanDecision, RequestKind
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import FakeWorkspace, RecordingClient
 
 QUESTION = AgentQuestion("Which port?", ("8080", "9090"))

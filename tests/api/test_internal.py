@@ -80,8 +80,8 @@ def test_internal_errors(client: TestClient, session_factory: sessionmaker[Sessi
 
 
 def test_internal_mailbox_pause_and_next(client: TestClient, session_factory: sessionmaker[Session]) -> None:
-    from app.core.mailbox import MessageType
     from app.core.mailbox_service import MailboxService
+    from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     h = _auth(_token(session_factory, rid))
@@ -118,7 +118,7 @@ def _idle_client(sqlite_url: str, factory: sessionmaker[Session], idle_s: float)
 def test_internal_next_with_idle_reuse(sqlite_url: str, session_factory: sessionmaker[Session]) -> None:
     from datetime import timedelta
 
-    from app.core.clock import utcnow
+    from sdlc_contract.clock import utcnow
 
     rid = claimed_run(session_factory)
     h = _auth(_token(session_factory, rid))

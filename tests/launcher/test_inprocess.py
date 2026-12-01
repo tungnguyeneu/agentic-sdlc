@@ -7,13 +7,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import InvalidTransition, RunStatus
 from app.db.models import ApprovalRequest, Artifact
 from app.db.session import session_scope
 from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import PullRequest
-from app.worker.client import ControlPlaneClient
+from sdlc_contract.client import ControlPlaneClient
+from sdlc_contract.states import InvalidTransition, RunStatus
 from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
 
@@ -139,7 +139,7 @@ def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], 
     from concurrent.futures import ThreadPoolExecutor
 
     from app.core.approvals import ApprovalService
-    from app.core.human import Decision, HumanDecision, RequestStatus
+    from sdlc_contract.human import Decision, HumanDecision, RequestStatus
 
     rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES), autonomy="autonomous")
     settings = Settings(_env_file=None, work_dir=tmp_path / "work")
@@ -167,7 +167,7 @@ def test_default_worker_fn_wires_review_and_sonar_skip(tmp_path: Path) -> None:
     import functools
 
     from app.core.settings import Settings
-    from app.core.states import Stage
+    from sdlc_contract.states import Stage
     from tests.worker.test_agent_stages import _ctx
 
     off = default_worker_fn(Settings(_env_file=None, llm_model=None, sonar_url=None, work_dir=tmp_path))
@@ -210,8 +210,8 @@ def test_inprocess_request_and_reply(session_factory: sessionmaker[Session]) -> 
     import time
 
     from app.core.approvals import ApprovalService
-    from app.core.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
-    from app.core.states import Stage
+    from sdlc_contract.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
+    from sdlc_contract.states import Stage
 
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
@@ -275,7 +275,7 @@ def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: fl
     import time
 
     from app.core.approvals import ApprovalService
-    from app.core.human import RequestStatus
+    from sdlc_contract.human import RequestStatus
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -289,8 +289,8 @@ def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: fl
 
 
 def test_log_writes_row(session_factory: sessionmaker[Session]) -> None:
-    from app.core.states import Stage
     from app.db.models import LogLine
+    from sdlc_contract.states import Stage
 
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
@@ -344,8 +344,8 @@ def test_follow_up_job_carries_earlier_jobs(session_factory: sessionmaker[Sessio
 
 
 def _post(factory: sessionmaker[Session], run_id: int, type: str, body: str = "") -> int:
-    from app.core.mailbox import MessageType
     from app.core.mailbox_service import MailboxService
+    from sdlc_contract.mailbox import MessageType
 
     with session_scope(factory) as s:
         wi = RunService(s).get_run(run_id).job.work_item_id
@@ -353,8 +353,8 @@ def _post(factory: sessionmaker[Session], run_id: int, type: str, body: str = ""
 
 
 def test_messages_long_poll_and_settle(session_factory: sessionmaker[Session]) -> None:
-    from app.core.mailbox import MessageType
     from app.db.models import Message
+    from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))
@@ -371,8 +371,8 @@ def test_messages_long_poll_and_settle(session_factory: sessionmaker[Session]) -
 
 
 def test_messages_wait_ends_when_stopping(session_factory: sessionmaker[Session]) -> None:
-    from app.core.mailbox import MessageType
-    from app.worker.human import RunEnded
+    from sdlc_contract.errors import RunEnded
+    from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     stop = threading.Event()
@@ -385,8 +385,8 @@ def test_messages_wait_ends_when_stopping(session_factory: sessionmaker[Session]
 def test_paused_worker_notices_its_run_ended(session_factory: sessionmaker[Session]) -> None:
     """The stale sweep (or a restart) moved a paused run to INTERRUPTED: the waiting worker ends instead of
     polling forever and holding a launcher slot."""
-    from app.core.mailbox import MessageType
-    from app.worker.human import RunEnded
+    from sdlc_contract.errors import RunEnded
+    from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     client = InProcessControlPlaneClient(session_factory, artifact_dir=Path("/nonexistent"))

@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import SessionDep
 from app.api.schemas import MAX_ID, LogLineOut
-from app.core.human import RequestStatus
-from app.core.states import TERMINAL, RunStatus
 from app.db.models import ApprovalRequest, LogLine, Run
 from app.db.session import session_scope
+from sdlc_contract.human import RequestStatus
+from sdlc_contract.states import TERMINAL, RunStatus
 
 router = APIRouter(prefix="/api/runs", tags=["events"])
 RunId = Annotated[int, Path(ge=1, le=MAX_ID)]

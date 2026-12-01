@@ -13,11 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.approvals import NotPending
-from app.core.clock import utcnow
-from app.core.mailbox import MAX_BODY_CHARS, MailMessage, MessageStatus, MessageType
 from app.core.runs import CONTROL_MESSAGES, NotFound, RunService
-from app.core.states import ACTIVE, RunStatus
 from app.db.models import AuditEvent, Job, Message, Run, WorkItem
+from sdlc_contract.clock import utcnow
+from sdlc_contract.mailbox import MAX_BODY_CHARS, MailMessage, MessageStatus, MessageType
+from sdlc_contract.states import ACTIVE, RunStatus
 
 
 class NoActiveRun(Exception):

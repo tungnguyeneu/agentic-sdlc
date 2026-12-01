@@ -8,9 +8,9 @@ import argparse
 import logging
 
 from app.core.settings import get_settings
-from app.core.states import RunStatus
 from app.db.session import make_engine, make_session_factory
 from app.launcher.inprocess import client_factory, default_worker_fn, run_inline
+from sdlc_contract.states import RunStatus
 
 
 def main(argv: list[str] | None = None) -> int:

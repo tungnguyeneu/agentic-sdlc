@@ -3,10 +3,10 @@ from typing import Any
 
 import pytest
 
-from app.core.states import PIPELINE, RunStatus, Stage
-from app.worker.client import JobSpec, StageReport
 from app.worker.pipeline import StageContext, run_worker
 from app.workspace.base import Workspace
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.states import PIPELINE, RunStatus, Stage
 from tests.worker.fakes import FakeWorkspace, RecordingClient
 
 

@@ -13,16 +13,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.main import create_app
 from app.core.approvals import ApprovalService
-from app.core.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import TERMINAL, RunStatus, Stage
 from app.db.models import LogLine
 from app.db.session import session_scope
 from app.worker.http_client import ControlPlaneError, HttpControlPlaneClient, redact
-from app.worker.human import HumanLoop, RunEnded
+from app.worker.human import HumanLoop
 from app.worker.pipeline import run_worker
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import Decision, HumanDecision, HumanRequest, RequestKind, RequestStatus
+from sdlc_contract.states import TERMINAL, RunStatus, Stage
 from tests.launcher.helpers import claimed_run, remote_url
 
 SECRET = "s3cr3t-value-123"
@@ -231,8 +232,8 @@ def test_log_buffer_is_thread_safe(tmp_path: Path) -> None:
 def test_http_mailbox_pause_next_round_trip(
     sqlite_url: str, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> None:
-    from app.core.mailbox import MessageType
     from app.core.mailbox_service import MailboxService
+    from sdlc_contract.mailbox import MessageType
 
     rid = claimed_run(session_factory)
     api = _app(sqlite_url, session_factory, tmp_path, worker_idle_s=60)
@@ -287,7 +288,7 @@ def test_http_next_run_survives_a_lost_reply(
 
 
 def test_http_messages_interrupted_when_stopping(tmp_path: Path) -> None:
-    from app.core.mailbox import MessageType
+    from sdlc_contract.mailbox import MessageType
 
     _, stopping = _recording({"messages": httpx.Response(503, json={"detail": "control plane stopping"})})
     client = HttpControlPlaneClient("http://cp", 1, _token_file(tmp_path), http=stopping)

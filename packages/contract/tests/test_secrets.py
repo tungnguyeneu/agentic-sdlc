@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agents.secrets import SecretFileError, read_secret_file
+from sdlc_contract.secrets import SecretFileError, read_secret_file
 
 
 def test_read_secret_file(tmp_path: Path) -> None:

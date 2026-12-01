@@ -1,0 +1,10 @@
+[project]
+name = "sdlc-contract"
+version = "0.1.0"
+description = "The contract between the agentic-sdlc control plane and its workers."
+requires-python = ">=3.12"
+dependencies = ["pydantic"]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"

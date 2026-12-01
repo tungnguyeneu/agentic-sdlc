@@ -9,10 +9,10 @@ from sqlalchemy.orm import object_session
 
 from app.api.deps import SessionDep, SettingsDep
 from app.api.schemas import MAX_ID, ArtifactOut, RunCreate, RunOut, StageOut
-from app.core.human import RequestStatus
 from app.core.runs import NotFound, RunService
-from app.core.states import InvalidTransition, RunStatus
 from app.db.models import ApprovalRequest, Artifact, Run
+from sdlc_contract.human import RequestStatus
+from sdlc_contract.states import InvalidTransition, RunStatus
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 RunId = Annotated[int, Path(ge=1, le=MAX_ID)]

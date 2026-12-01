@@ -10,8 +10,8 @@ from app.api.routes.runs import to_run_out
 from app.api.schemas import MAX_ID, FollowUpIn, JobOut, MessageIn, MessageOut, RunOut, WorkItemOut
 from app.core.mailbox_service import MailboxService, NoActiveRun
 from app.core.runs import JobQueued, NotFound, RunService
-from app.core.states import Stage
 from app.db.models import Job, Run, WorkItem
+from sdlc_contract.states import Stage
 
 router = APIRouter(prefix="/api/work-items", tags=["work-items"])
 WorkItemId = Annotated[int, Path(ge=1, le=MAX_ID)]

@@ -6,11 +6,11 @@ from typing import Any
 
 import pytest
 
-from app.core.states import RunStatus, Stage
 from app.gates.base import GateResult
-from app.worker.client import JobSpec, StageReport
 from app.worker.pipeline import StageContext, StageOutcome, run_worker
 from app.workspace.base import Workspace
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import FakeWorkspace, RecordingClient
 
 

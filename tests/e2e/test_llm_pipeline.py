@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from app.agents.plan import PlanDoc
 from app.core.settings import Settings
-from app.core.states import RunStatus, Stage
 from app.gates.plan import PLAN_PATH
 from app.launcher.inprocess import default_worker_fn
 from app.worker.workspaces import repo_cache_dir
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import RunStatus, Stage
 from tests.e2e.test_java_gates import SAMPLE, _java_home
 from tests.worker.fakes import RecordingClient
 from tests.workspace.gitrepo import make_remote_from_dir

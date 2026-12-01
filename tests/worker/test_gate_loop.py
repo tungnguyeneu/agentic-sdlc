@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 
-from app.core.states import RunStatus, Stage
 from app.gates.base import GateResult
-from app.worker.client import JobSpec, StageReport
 from app.worker.pipeline import StageContext, run_worker
 from app.workspace.base import Workspace
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import FakeWorkspace, RecordingClient
 
 GATES = (Stage.BUILD, Stage.STYLE, Stage.COVERAGE, Stage.REVIEW, Stage.SONAR)
@@ -179,9 +179,9 @@ def test_heartbeat_continues_during_long_stage(factory: Any) -> None:
 
 def test_gate_runner_skips_sonar_without_url(tmp_path: Path) -> None:
     from app.core.settings import Settings
-    from app.core.states import Stage
     from app.stacks.java import JavaPack
     from app.worker.gating import make_gate_runner
+    from sdlc_contract.states import Stage
     from tests.worker.test_agent_stages import _ctx
 
     settings = Settings(_env_file=None, sonar_url=None, work_dir=tmp_path)
@@ -191,9 +191,9 @@ def test_gate_runner_skips_sonar_without_url(tmp_path: Path) -> None:
 
 
 def test_gate_runner_skips_review(tmp_path: Path) -> None:
-    from app.core.states import Stage
     from app.stacks.java import JavaPack
     from app.worker.gating import make_gate_runner
+    from sdlc_contract.states import Stage
     from tests.worker.test_agent_stages import _ctx
 
     run = make_gate_runner(JavaPack(), work_dir=tmp_path, java_home=None)

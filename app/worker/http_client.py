@@ -14,13 +14,13 @@ from typing import Any
 
 import httpx
 
-from app.core.human import HumanReply, HumanRequest
-from app.core.mailbox import MailMessage, MessageType
-from app.core.states import RunStatus, Stage
 from app.gates.secrets import MIN_SECRET_LENGTH
-from app.worker.client import JobSpec, StageReport
-from app.worker.human import RunEnded
-from app.worker.wire import job_from_json, mail_from_json, reply_from_json, report_to_json, request_to_json
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import HumanReply, HumanRequest
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import RunStatus, Stage
+from sdlc_contract.wire import job_from_json, mail_from_json, reply_from_json, report_to_json, request_to_json
 
 REDACTED = "[redacted]"
 BATCH_LINES = 50

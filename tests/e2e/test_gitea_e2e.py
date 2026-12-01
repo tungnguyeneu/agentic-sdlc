@@ -17,14 +17,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.agents.secrets import read_secret_file
 from app.api.main import create_app
 from app.core.settings import Settings
-from app.core.states import RunStatus
 from app.launcher.inprocess import client_factory, publisher, run_inline
 from app.worker.human import HumanLoop
 from app.worker.pipeline import run_worker
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.secrets import read_secret_file
+from sdlc_contract.states import RunStatus
 from tests.worker.test_gate_loop import ScriptedGates
 
 pytestmark = pytest.mark.gitea

@@ -7,7 +7,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.clock import utcnow
 from app.db.base import Base
 from app.db.models import (
     ApprovalRequest,
@@ -21,6 +20,7 @@ from app.db.models import (
     WorkItem,
 )
 from app.db.session import session_scope
+from sdlc_contract.clock import utcnow
 
 
 def _drift(url: str) -> list[object]:

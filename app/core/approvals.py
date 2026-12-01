@@ -13,9 +13,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.plan import PlanDoc
-from app.core.clock import utcnow
-from app.core.human import (
+from app.core.runs import NotFound, RunService
+from app.db.models import ApprovalRequest, Artifact, AuditEvent
+from sdlc_contract.clock import utcnow
+from sdlc_contract.human import (
     ENDING,
     WAIT_STATUS,
     Decision,
@@ -27,9 +28,8 @@ from app.core.human import (
     RequestStatus,
     allowed_reentry,
 )
-from app.core.runs import NotFound, RunService
-from app.core.states import TERMINAL, InvalidTransition, RunStatus, Stage
-from app.db.models import ApprovalRequest, Artifact, AuditEvent
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import TERMINAL, InvalidTransition, RunStatus, Stage
 
 MAX_ANSWER_CHARS = 10_000
 MAX_COMMENT_CHARS = 20_000

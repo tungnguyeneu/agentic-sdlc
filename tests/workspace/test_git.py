@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.validation import InvalidInput
 from app.workspace.git import GitWorkspace
 from app.workspace.gitcmd import GitError
+from sdlc_contract.validation import InvalidInput
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote, run_git
 
 SHA = re.compile(r"^[0-9a-f]{40}$")

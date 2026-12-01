@@ -11,9 +11,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.routes.events import run_event_stream
 from app.core.runs import RunService
-from app.core.states import RunStatus, Stage
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
+from sdlc_contract.states import RunStatus, Stage
 from tests.launcher.helpers import claimed_run
 
 
@@ -98,8 +98,8 @@ def test_events_end_when_parked(session_factory: sessionmaker[Session]) -> None:
     from datetime import timedelta
 
     from app.core.approvals import ApprovalService
-    from app.core.clock import utcnow
-    from app.core.human import Decision, HumanRequest, RequestKind
+    from sdlc_contract.clock import utcnow
+    from sdlc_contract.human import Decision, HumanRequest, RequestKind
 
     rid = claimed_run(session_factory)
     with session_scope(session_factory) as s:

@@ -2,7 +2,9 @@
 
 import pytest
 
-from app.core.human import (
+from app.worker.human import answer_section, render_human_feedback, wait_for_human
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import (
     Decision,
     HumanDecision,
     HumanRequest,
@@ -10,8 +12,7 @@ from app.core.human import (
     RequestKind,
     RequestStatus,
 )
-from app.core.states import RunStatus, Stage
-from app.worker.human import RunEnded, answer_section, render_human_feedback, wait_for_human
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import RecordingClient
 
 REQUEST = HumanRequest(RequestKind.PLAN, Stage.PLAN, "plan", (Decision.APPROVE, Decision.REJECT))

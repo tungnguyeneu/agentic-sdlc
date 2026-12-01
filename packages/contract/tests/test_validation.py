@@ -1,6 +1,6 @@
 import pytest
 
-from app.core.validation import InvalidInput, run_branch_name, validate_branch_name, validate_repo_url
+from sdlc_contract.validation import InvalidInput, run_branch_name, validate_branch_name, validate_repo_url
 
 
 @pytest.mark.parametrize(

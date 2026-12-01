@@ -14,9 +14,10 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.clock import utcnow
-from app.core.repo_config import load_repo_config
-from app.core.states import (
+from app.db.models import AuditEvent, Job, Message, Repository, Run, StageResult, WorkItem
+from sdlc_contract.clock import utcnow
+from sdlc_contract.repo_config import load_repo_config
+from sdlc_contract.states import (
     TERMINAL,
     InvalidTransition,
     JobKind,
@@ -25,8 +26,7 @@ from app.core.states import (
     StageStatus,
     check_transition,
 )
-from app.core.validation import run_branch_name
-from app.db.models import AuditEvent, Job, Message, Repository, Run, StageResult, WorkItem
+from sdlc_contract.validation import run_branch_name
 
 CONTROL_MESSAGES = ("pause", "resume", "cancel")  # mailbox types that act on the active run only
 

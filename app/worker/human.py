@@ -5,18 +5,10 @@ V1 is pause-and-wait: the worker asks the control plane, then long-polls for the
 
 from dataclasses import dataclass
 
-from app.core.human import ENDING, HumanDecision, HumanRequest, InlineComment, RequestStatus
-from app.core.states import RunStatus
-from app.worker.client import ControlPlaneClient
-
-
-class RunEnded(Exception):
-    """The human (or the expiry sweep) ended the run while the worker waited; the control plane already set
-    `status`, so the worker returns it without calling finish_run."""
-
-    def __init__(self, status: RunStatus, reason: str) -> None:
-        super().__init__(reason)
-        self.status = status
+from sdlc_contract.client import ControlPlaneClient
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import ENDING, HumanDecision, HumanRequest, InlineComment, RequestStatus
+from sdlc_contract.states import RunStatus
 
 
 @dataclass(frozen=True)

@@ -7,10 +7,10 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from app.api.deps import SessionDep, SettingsDep
 from app.api.schemas import MAX_ID, ApprovalOut, ArtifactRef, DecisionIn
 from app.core.approvals import ApprovalService, InvalidDecision, NotPending, to_request
-from app.core.human import Decision, HumanDecision, InlineComment, RequestStatus, allowed_reentry
 from app.core.runs import NotFound
-from app.core.states import Stage
 from app.db.models import ApprovalRequest
+from sdlc_contract.human import Decision, HumanDecision, InlineComment, RequestStatus, allowed_reentry
+from sdlc_contract.states import Stage
 
 router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 ApprovalId = Annotated[int, Path(ge=1, le=MAX_ID)]

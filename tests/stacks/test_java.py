@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from app.core.states import Stage
 from app.gates.paths import matches_any
 from app.stacks.java import JavaPack
 from app.stacks.registry import get_pack
+from sdlc_contract.states import Stage
 
 PACK = JavaPack()
 

@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.main import create_app
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import RunStatus
 from app.db.session import session_scope
 from app.launcher.docker import DockerLauncher
+from sdlc_contract.states import RunStatus
 from tests.launcher.helpers import claimed_run, load
 
 SECRETS = {

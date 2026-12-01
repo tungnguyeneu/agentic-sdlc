@@ -10,17 +10,17 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.agents.secrets import read_secret_file
 from app.core.queue import claim_run
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import TERMINAL, RunStatus
 from app.db.session import session_scope
 from app.launcher.inprocess_client import InProcessControlPlaneClient
 from app.scm.base import ScmClient
 from app.scm.gitea import GiteaClient
-from app.worker.client import ControlPlaneClient
 from app.worker.wiring import WorkerFn, build_worker, publisher
+from sdlc_contract.client import ControlPlaneClient
+from sdlc_contract.secrets import read_secret_file
+from sdlc_contract.states import TERMINAL, RunStatus
 
 default_worker_fn = build_worker  # the worker wiring lives in app/worker/wiring.py (used in containers too)
 __all__ = ["WorkerFn", "build_worker", "default_worker_fn", "publisher"]

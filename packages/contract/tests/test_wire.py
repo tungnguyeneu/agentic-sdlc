@@ -1,6 +1,7 @@
 """The worker <-> control plane wire format (M8 design decision 2): exact round trips."""
 
-from app.core.human import (
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.human import (
     Decision,
     HumanDecision,
     HumanReply,
@@ -9,9 +10,8 @@ from app.core.human import (
     RequestKind,
     RequestStatus,
 )
-from app.core.states import Stage
-from app.worker.client import JobSpec, StageReport
-from app.worker.wire import (
+from sdlc_contract.states import Stage
+from sdlc_contract.wire import (
     job_from_json,
     job_to_json,
     reply_from_json,

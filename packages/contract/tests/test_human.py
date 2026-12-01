@@ -1,6 +1,6 @@
 """Human request kinds, options and re-entry stages (pure definitions, no DB)."""
 
-from app.core.human import (
+from sdlc_contract.human import (
     ENDING,
     WAIT_STATUS,
     Decision,
@@ -8,7 +8,7 @@ from app.core.human import (
     allowed_reentry,
     required_approvals,
 )
-from app.core.states import PIPELINE, RunStatus, Stage
+from sdlc_contract.states import PIPELINE, RunStatus, Stage
 
 
 def test_wait_status_and_reentry() -> None:

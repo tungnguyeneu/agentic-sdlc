@@ -7,8 +7,8 @@ from typing import Any
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.clock import utcnow
 from app.db.base import Base
+from sdlc_contract.clock import utcnow
 
 
 def _ts() -> Mapped[datetime]:

@@ -11,8 +11,8 @@ from app.api.main import create_app
 from app.core.queue import claim_run
 from app.core.runs import RunService
 from app.core.settings import Settings
-from app.core.states import RunStatus
 from app.db.session import session_scope
+from sdlc_contract.states import RunStatus
 from tests.launcher.helpers import load, queue_run, remote_url
 
 

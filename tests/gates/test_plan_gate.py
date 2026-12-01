@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 
-from app.agents.plan import PlanDoc
 from app.gates.plan import MAX_PLAN_BYTES, PLAN_PATH, check_plan
+from sdlc_contract.plan import PlanDoc
 
 VALID = {
     "title": "Farewell",

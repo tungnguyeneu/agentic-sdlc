@@ -8,12 +8,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.agents.plan import PlanDoc
-from app.agents.secrets import SecretFileError, read_secret_file
-from app.core.states import PIPELINE, Stage
 from app.gates.prepush import pre_push_gate
-from app.worker.client import JobSpec
 from app.workspace.base import Workspace
+from sdlc_contract.client import JobSpec
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.secrets import SecretFileError, read_secret_file
+from sdlc_contract.states import PIPELINE, Stage
 
 MAX_PR_TITLE_CHARS = 72
 MAX_PR_BODY_CHARS = 60_000

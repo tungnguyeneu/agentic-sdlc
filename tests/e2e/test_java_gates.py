@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 
 from app.core.settings import Settings
-from app.core.states import RunStatus, Stage
 from app.stacks.registry import get_pack
-from app.worker.client import StageReport
 from app.worker.gating import make_gate_runner
 from app.worker.pipeline import StageContext, run_worker
 from app.worker.workspaces import local_workspace_factory, repo_cache_dir
+from sdlc_contract.client import StageReport
+from sdlc_contract.states import RunStatus, Stage
 from tests.conftest import REPO_ROOT
 from tests.worker.fakes import RecordingClient
 from tests.workspace.gitrepo import make_remote_from_dir

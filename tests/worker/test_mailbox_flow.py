@@ -3,13 +3,13 @@
 from pathlib import Path
 from typing import Any
 
-from app.core.mailbox import MailMessage, MessageType
-from app.core.states import RunStatus, Stage
-from app.worker.client import StageReport
 from app.worker.human import HumanLoop
 from app.worker.pipeline import StageContext, run_worker
 from app.worker.publish import Publisher
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.client import StageReport
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import RunStatus, Stage
 from tests.worker.fakes import RecordingClient
 from tests.worker.test_approvals_flow import Recorder
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote

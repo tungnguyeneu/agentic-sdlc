@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from app.core.states import Stage
 from app.stacks.base import GateName, GateSpec, SonarScan
+from sdlc_contract.states import Stage
 
 SONAR_INIT_SCRIPT = Path(__file__).parent / "resources" / "sonar-init.gradle"
 SONAR_REPORT_TASK = "build/sonar/report-task.txt"

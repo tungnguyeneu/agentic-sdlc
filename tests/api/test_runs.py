@@ -2,8 +2,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import RunService
-from app.core.states import RunStatus
 from app.db.session import session_scope
+from sdlc_contract.states import RunStatus
 from tests.api.conftest import make_repo
 
 
@@ -98,7 +98,7 @@ def test_hostile_branch_422(client: TestClient) -> None:
 
 
 def test_run_detail_shows_stage_usage(client: TestClient, session_factory: sessionmaker[Session]) -> None:
-    from app.core.states import Stage
+    from sdlc_contract.states import Stage
 
     run_id = int(str(_create(client, make_repo(client))["id"]))
     with session_scope(session_factory) as s:
@@ -123,8 +123,8 @@ def test_cancel_run_states(client: TestClient, session_factory: sessionmaker[Ses
     from datetime import timedelta
 
     from app.core.approvals import ApprovalService
-    from app.core.human import Decision, HumanRequest, RequestKind, RequestStatus
-    from app.core.states import Stage
+    from sdlc_contract.human import Decision, HumanRequest, RequestKind, RequestStatus
+    from sdlc_contract.states import Stage
 
     repo_id = make_repo(client)
     queued = _create(client, repo_id)["id"]

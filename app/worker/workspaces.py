@@ -3,10 +3,10 @@
 import hashlib
 from pathlib import Path
 
-from app.worker.client import JobSpec
 from app.worker.pipeline import WorkspaceFactory
 from app.workspace.base import Workspace
 from app.workspace.git import GitWorkspace
+from sdlc_contract.client import JobSpec
 
 
 def local_workspace_factory(work_dir: Path, *, author_name: str, author_email: str) -> WorkspaceFactory:

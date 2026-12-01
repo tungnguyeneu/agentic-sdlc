@@ -9,9 +9,7 @@ from openhands.sdk.testing import TestLLM
 from pydantic import SecretStr
 
 from app.agents.openhands.runner import OpenHandsRunner
-from app.agents.secrets import SecretFileError
 from app.core.settings import Settings
-from app.core.states import RunStatus, Stage
 from app.gates.plan import PLAN_PATH
 from app.launcher.inprocess import default_worker_fn
 from app.stacks.java import JavaPack
@@ -19,6 +17,8 @@ from app.worker.agent_stages import AgentStageDeps, make_agent_handlers
 from app.worker.gating import make_runner_factory
 from app.worker.pipeline import StageContext, run_worker
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.secrets import SecretFileError
+from sdlc_contract.states import RunStatus, Stage
 from tests.gates.test_plan_gate import VALID
 from tests.launcher.helpers import remote_url
 from tests.worker.fakes import RecordingClient

@@ -3,11 +3,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.approvals import NotPending
-from app.core.mailbox import MessageStatus, MessageType
 from app.core.mailbox_service import MailboxService
 from app.core.runs import NotFound, RunService
 from app.db.models import AuditEvent
 from app.db.session import session_scope
+from sdlc_contract.mailbox import MessageStatus, MessageType
 
 
 def _run(s: Session, url: str = "file:///r.git") -> int:
@@ -116,7 +116,7 @@ def test_to_mail_message(session_factory: sessionmaker[Session]) -> None:
 
 
 def test_run_end_rejects_messages_it_holds(session_factory: sessionmaker[Session]) -> None:
-    from app.core.states import RunStatus
+    from sdlc_contract.states import RunStatus
 
     with session_scope(session_factory) as s:
         rid = _run(s)
@@ -136,7 +136,7 @@ def test_run_end_rejects_messages_it_holds(session_factory: sessionmaker[Session
 
 
 def test_run_end_rejects_pending_control_messages(session_factory: sessionmaker[Session]) -> None:
-    from app.core.states import RunStatus
+    from sdlc_contract.states import RunStatus
 
     with session_scope(session_factory) as s:
         rid = _run(s)
@@ -152,7 +152,7 @@ def test_run_end_rejects_pending_control_messages(session_factory: sessionmaker[
 
 def test_control_message_needs_an_active_or_queued_run(session_factory: sessionmaker[Session]) -> None:
     from app.core.mailbox_service import NoActiveRun
-    from app.core.states import RunStatus
+    from sdlc_contract.states import RunStatus
 
     with session_scope(session_factory) as s:
         rid = _run(s)

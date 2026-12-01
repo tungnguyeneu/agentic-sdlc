@@ -5,9 +5,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.queue import WorkItemBusy, claim_next_run, claim_run, recover_on_startup, recover_stale
 from app.core.runs import RunService
-from app.core.states import InvalidTransition, RunStatus
 from app.db.models import Job, Run
 from app.db.session import make_engine, make_session_factory, session_scope
+from sdlc_contract.states import InvalidTransition, RunStatus
 
 T0 = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 

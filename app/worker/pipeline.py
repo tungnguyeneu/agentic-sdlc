@@ -22,9 +22,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from app.agents.base import AgentUsage, Inbox, InboxNote
-from app.agents.plan import PlanDoc
 from app.agents.triage import Triage
-from app.core.human import (
+from app.gates.base import GateResult
+from app.gates.diff import check_diff
+from app.gates.feedback import render_feedback
+from app.gates.plan import PLAN_PATH, check_plan, plan_protected
+from app.stacks.base import StackPack
+from app.worker.changes import changes_json, collect_changes
+from app.worker.human import HumanLoop, answer_section, render_human_feedback, wait_for_human
+from app.worker.publish import Publisher, PushRejected, pr_text, publish
+from app.workspace.base import Workspace
+from sdlc_contract.client import ControlPlaneClient, JobSpec, StageReport
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import (
     Decision,
     HumanDecision,
     HumanReply,
@@ -33,19 +43,10 @@ from app.core.human import (
     allowed_reentry,
     required_approvals,
 )
-from app.core.mailbox import MailMessage, MessageType
-from app.core.repo_config import RepoConfig, load_repo_config
-from app.core.states import PIPELINE, JobKind, RunStatus, Stage, stages_from
-from app.gates.base import GateResult
-from app.gates.diff import check_diff
-from app.gates.feedback import render_feedback
-from app.gates.plan import PLAN_PATH, check_plan, plan_protected
-from app.stacks.base import StackPack
-from app.worker.changes import changes_json, collect_changes
-from app.worker.client import ControlPlaneClient, JobSpec, StageReport
-from app.worker.human import HumanLoop, RunEnded, answer_section, render_human_feedback, wait_for_human
-from app.worker.publish import Publisher, PushRejected, pr_text, publish
-from app.workspace.base import Workspace
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.repo_config import RepoConfig, load_repo_config
+from sdlc_contract.states import PIPELINE, JobKind, RunStatus, Stage, stages_from
 
 DEFAULT_ALLOWED: tuple[str, ...] = (".sdlc/**",)
 HEARTBEAT_INTERVAL_S = 30.0  # well under the control plane's heartbeat timeout (300 s by default)

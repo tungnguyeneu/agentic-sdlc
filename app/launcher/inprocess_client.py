@@ -15,19 +15,19 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.approvals import ApprovalService
-from app.core.clock import utcnow
-from app.core.human import HumanReply, HumanRequest, RequestStatus
-from app.core.mailbox import MailMessage, MessageType
 from app.core.mailbox_service import MailboxService
 from app.core.queue import WorkItemBusy, claim_run
 from app.core.runs import RunService
-from app.core.states import TERMINAL, InvalidTransition, RunStatus, Stage
-from app.core.validation import run_branch_name
 from app.db.models import Artifact, Job, LogLine, Run
 from app.db.session import session_scope
 from app.scm.base import ScmClient
-from app.worker.client import JobSpec, StageReport
-from app.worker.human import RunEnded
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.clock import utcnow
+from sdlc_contract.errors import RunEnded
+from sdlc_contract.human import HumanReply, HumanRequest, RequestStatus
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import TERMINAL, InvalidTransition, RunStatus, Stage
+from sdlc_contract.validation import run_branch_name
 
 WORKER = "worker"
 FINAL_STATUSES = frozenset({RunStatus.DONE, RunStatus.FAILED, RunStatus.ESCALATED, RunStatus.CANCELLED})

@@ -5,9 +5,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.runs import DuplicateRepository, NotFound, RunService
-from app.core.states import InvalidTransition, RunStatus, Stage
 from app.db.models import AuditEvent
 from app.db.session import session_scope
+from sdlc_contract.states import InvalidTransition, RunStatus, Stage
 
 T0 = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 

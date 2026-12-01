@@ -8,9 +8,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import SessionDep, SettingsDep
 from app.api.schemas import MAX_ID, RepositoryCreate, RepositoryOut, RepositoryUpdate
-from app.core.repo_config import InvalidRepoConfig
 from app.core.runs import DuplicateRepository, NotFound, RunService
 from app.db.models import Repository
+from sdlc_contract.repo_config import InvalidRepoConfig
 
 router = APIRouter(prefix="/api/repositories", tags=["repositories"])
 

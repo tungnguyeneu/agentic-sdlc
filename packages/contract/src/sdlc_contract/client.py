@@ -7,9 +7,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from app.core.human import HumanReply, HumanRequest
-from app.core.mailbox import MailMessage, MessageType
-from app.core.states import RunStatus, Stage
+from sdlc_contract.human import HumanReply, HumanRequest
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import RunStatus, Stage
 
 
 @dataclass(frozen=True)

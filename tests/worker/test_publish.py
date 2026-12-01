@@ -3,14 +3,14 @@
 from pathlib import Path
 from typing import Any
 
-from app.agents.plan import PlanDoc
-from app.core.human import Decision, HumanDecision, RequestKind
-from app.core.states import RunStatus, Stage
-from app.worker.client import StageReport
 from app.worker.human import HumanLoop
 from app.worker.pipeline import StageContext, run_worker
 from app.worker.publish import MAX_PR_BODY_CHARS, Publisher, pr_text
 from app.worker.workspaces import local_workspace_factory
+from sdlc_contract.client import StageReport
+from sdlc_contract.human import Decision, HumanDecision, RequestKind
+from sdlc_contract.plan import PlanDoc
+from sdlc_contract.states import RunStatus, Stage
 from tests.gates.test_plan_gate import VALID
 from tests.worker.fakes import RecordingClient
 from tests.worker.test_approvals_flow import Recorder, approve

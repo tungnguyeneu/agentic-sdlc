@@ -4,11 +4,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from app.core.human import HumanDecision, HumanReply, HumanRequest, RequestStatus
-from app.core.mailbox import MailMessage, MessageType
-from app.core.states import RunStatus, Stage
-from app.worker.client import JobSpec, StageReport
 from app.workspace.base import ChangedPath
+from sdlc_contract.client import JobSpec, StageReport
+from sdlc_contract.human import HumanDecision, HumanReply, HumanRequest, RequestStatus
+from sdlc_contract.mailbox import MailMessage, MessageType
+from sdlc_contract.states import RunStatus, Stage
 
 # A scripted reply: a decision, a request status, or a function of the request that returns one (to act in between,
 # e.g. push a human commit before answering).
