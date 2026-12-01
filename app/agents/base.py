@@ -34,6 +34,18 @@ class AgentResult:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class InboxNote:
+    """A human note for a running agent. The runner calls `sent()` once the note is in the conversation; a note
+    it never sends stays the worker's to show later (architecture §7)."""
+
+    text: str
+    sent: Callable[[], None]
+
+
+Inbox = Callable[[], list[InboxNote]]
+
+
 class AgentRunner(Protocol):
     def run(
         self,
@@ -42,8 +54,8 @@ class AgentRunner(Protocol):
         workdir: Path,
         on_event: Callable[[AgentEvent], None],
         session_id: str | None = None,
-        inbox: Callable[[], list[str]] | None = None,
+        inbox: Inbox | None = None,
     ) -> AgentResult:
         """`inbox`, polled between agent turns (never mid tool call), returns human notes to send to the agent as
-        user messages (architecture §7)."""
+        user messages (architecture §7); the runner calls each note's `sent()` after sending it."""
         ...

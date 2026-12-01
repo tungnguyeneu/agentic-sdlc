@@ -167,8 +167,12 @@ def test_info_during_implement_settled(tmp_path: Path) -> None:
         assert ctx.inbox is not None
         client.mailbox.append(mail(5, T.INFO, "log in UTC", sender="ann"))
         client.mailbox.append(mail(6, T.PAUSE))  # not for the agent: waits for the next boundary
-        received.append(ctx.inbox())
-        received.append(ctx.inbox())
+        first = ctx.inbox()
+        assert client.settled == []  # read, not yet in the conversation
+        for note in first:
+            note.sent()
+        received.append([n.text for n in first])
+        received.append([n.text for n in ctx.inbox()])
         return implement(ctx)
 
     factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
@@ -187,6 +191,34 @@ def test_info_during_implement_settled(tmp_path: Path) -> None:
     assert client.settled[0] == (5, True, "sent to the implement agent during its run")
     assert client.settled[1:] == [(6, True, "paused"), (7, True, "resumed")]
     assert "- log in UTC" in client.opened[-1][1]
+
+
+def test_info_read_but_never_sent_goes_to_the_next_agent_stage(tmp_path: Path) -> None:
+    """The agent stopped (an error, the end of its turns) before the runner sent the note: not lost, not applied."""
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous")
+    recorder, implement = Recorder(), Implement()
+
+    def tests_reads_inbox(ctx: StageContext) -> StageReport:
+        assert ctx.inbox is not None
+        client.mailbox.append(mail(5, T.INFO, "log in UTC", sender="ann"))
+        assert [n.text for n in ctx.inbox()] == ["From ann:\n\nlog in UTC"]
+        return recorder.handlers()[Stage.TESTS](ctx)
+
+    factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    status = run_worker(
+        1,
+        client,
+        workspace_factory=factory,
+        handlers={**recorder.handlers(), Stage.TESTS: tests_reads_inbox, Stage.IMPLEMENT: implement},
+        allowlists=ALLOWLISTS,
+        human=HumanLoop(poll_s=0),
+        publisher=Publisher(username=None, token_file=None),
+    )
+    assert status is RunStatus.DONE
+    (impl_ctx,) = implement.contexts
+    assert impl_ctx.feedback is not None and "log in UTC" in impl_ctx.feedback
+    assert client.settled == [(5, True, "shown to the implement agent")]
 
 
 def test_gate_stages_get_no_inbox(tmp_path: Path) -> None:

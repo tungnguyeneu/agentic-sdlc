@@ -340,7 +340,9 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
     the job's PR section under `## Notes from humans` (one line each).
   - **Between agent turns:** agent stages get an inbox. After a tool observation (at most every 2 s) the OpenHands
     runner reads `info` messages, pauses the conversation (the pause lands between steps, never mid tool call) and
-    sends each as a `## Note from a human` user message, then runs again. Each is settled applied when handed over.
+    sends each as a `## Note from a human` user message, then runs again. Each is settled applied once it is in the
+    conversation; a note the runner read but never sent (the run broke first) goes to the next agent stage's
+    `## Notes from humans` section.
   - **Idle reuse:** `SDLC_WORKER_IDLE_S` (default 0, off): after a `DONE` run an in-process worker waits for the
     next `QUEUED` run of the same work item and claims it with `claim_run`; the run token moves to it. Worker
     containers run one run (a container mounts only its first run's directory). `POST /internal/runs/{id}/next`

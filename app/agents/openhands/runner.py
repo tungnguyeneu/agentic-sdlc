@@ -16,7 +16,7 @@ from openhands.sdk.llm import LLM
 from openhands.sdk.tool.builtins import FinishAction
 from pydantic import SecretStr
 
-from app.agents.base import AgentEvent, AgentResult, AgentStatus, AgentUsage
+from app.agents.base import AgentEvent, AgentResult, AgentStatus, AgentUsage, Inbox, InboxNote
 from app.agents.events import Redactor, to_agent_event
 from app.agents.openhands.tools import tool_specs
 from app.agents.profiles import AgentProfile
@@ -78,13 +78,13 @@ class OpenHandsRunner:
         workdir: Path,
         on_event: Callable[[AgentEvent], None],
         session_id: str | None = None,
-        inbox: Callable[[], list[str]] | None = None,
+        inbox: Inbox | None = None,
     ) -> AgentResult:
         redact = Redactor([self._api_key.get_secret_value()])
         final: list[str] = []
         errors: list[str] = []
         max_iterations = False
-        notes: list[str] = []  # read from the inbox, not yet sent
+        notes: list[InboxNote] = []  # read from the inbox, not yet sent
         notes_lock = threading.Lock()
         wake = threading.Event()
         last_poll: float | None = None
@@ -181,8 +181,12 @@ class OpenHandsRunner:
                 paused = conversation.state.execution_status is ConversationExecutionStatus.PAUSED
                 if not batch and not paused:
                     break
-                for text in batch:  # also after the agent finished: it reads the note and may act on it
-                    untyped.send_message(NOTE_HEADER + text)
+                for note in batch:  # also after the agent finished: it reads the note and may act on it
+                    untyped.send_message(NOTE_HEADER + note.text)
+                    try:
+                        note.sent()
+                    except Exception:
+                        logger.warning("could not record a sent note", exc_info=True)
         except Exception as exc:
             error = redact(_error(exc))
         finally:

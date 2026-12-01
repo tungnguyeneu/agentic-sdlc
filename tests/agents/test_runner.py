@@ -1,11 +1,12 @@
 import json
 from pathlib import Path
 
+import pytest
 from openhands.sdk.llm import LLM
 from openhands.sdk.testing import TestLLM
 from pydantic import SecretStr
 
-from app.agents.base import AgentEvent
+from app.agents.base import AgentEvent, InboxNote
 from app.agents.openhands.runner import OpenHandsRunner
 from app.agents.profiles import AgentProfile, load_profile
 from app.gates.process import build_env
@@ -184,9 +185,10 @@ def test_runner_injects_info_between_turns(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     llm = RecordingLLM.from_messages([tool_call("glob", pattern="*"), finish("noted")])
     polls: list[float] = []
-    notes = [["use UTC"]]
+    sent: list[str] = []
+    notes = [[InboxNote("use UTC", lambda: sent.append("use UTC"))]]
 
-    def inbox() -> list[str]:
+    def inbox() -> list[InboxNote]:
         polls.append(0.0)
         return notes.pop(0) if notes else []
 
@@ -199,6 +201,25 @@ def test_runner_injects_info_between_turns(tmp_path: Path) -> None:
     assert "## Note from a human" not in requests[0]
     assert "## Note from a human" in requests[1] and "use UTC" in requests[1]
     assert len(polls) == 1
+    assert sent == ["use UTC"]
+
+
+def test_runner_does_not_report_a_note_it_never_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run raises before the note reaches the conversation (the pause had not landed when the LLM failed):
+    `sent` is never called, so the worker keeps the note for a later stage."""
+    from openhands.sdk.conversation.impl.local_conversation import LocalConversation
+
+    monkeypatch.setattr(LocalConversation, "pause", lambda self: None)
+    repo = _repo(tmp_path)
+    llm = TestLLM.from_messages([tool_call("glob", pattern="*")])  # then exhausted: the run errors
+    sent: list[str] = []
+
+    def inbox() -> list[InboxNote]:
+        return [InboxNote("use UTC", lambda: sent.append("use UTC"))]
+
+    result = _runner(tmp_path, llm).run(_profile(), "do it", repo, lambda e: None, inbox=inbox)
+    assert result.status == "error"
+    assert sent == []
 
 
 def test_runner_without_inbox_unchanged(tmp_path: Path) -> None:
@@ -211,7 +232,7 @@ def test_runner_inbox_error_is_ignored(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     llm = TestLLM.from_messages([tool_call("glob", pattern="*"), finish("done")])
 
-    def inbox() -> list[str]:
+    def inbox() -> list[InboxNote]:
         raise RuntimeError("control plane hiccup")
 
     result = _runner(tmp_path, llm).run(_profile(), "do it", repo, lambda e: None, inbox=inbox)

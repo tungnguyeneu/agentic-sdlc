@@ -11,6 +11,7 @@ gates and Review go back to Implement); a per-check retry cap or the global budg
 does the token budget. Without handlers or a gate runner, stages are dummies (the M2 behaviour).
 """
 
+import functools
 import hashlib
 import json
 import logging
@@ -20,7 +21,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from app.agents.base import AgentUsage
+from app.agents.base import AgentUsage, Inbox, InboxNote
 from app.agents.plan import PlanDoc
 from app.agents.triage import Triage
 from app.core.human import (
@@ -85,8 +86,8 @@ class StageContext:
     base_sha: str = ""  # the run base: the base-branch commit cloned at setup
     attempt: int = 1  # attempt number of this stage in this run
     feedback: str | None = None  # the latest feedback-N.md text addressed to this stage
-    # Agent stages: human `info` notes sent while the stage runs (texts to give the agent between turns).
-    inbox: Callable[[], list[str]] | None = None
+    # Agent stages: human `info` notes sent while the stage runs (to give the agent between turns).
+    inbox: Inbox | None = None
 
 
 @dataclass(frozen=True)
@@ -367,6 +368,7 @@ class _RunLoop:
         self.questions: Counter[Stage] = Counter()
         self.notes: list[str] = []  # the human messages this job applied: listed in the PR
         self.unshown: list[MailMessage] = []  # `info` notes no agent stage has seen yet
+        self.handed: dict[int, MailMessage] = {}  # read by the running agent's inbox, not yet sent to it
         self.paused = False
         self.mail_poll_s = human.poll_s if human is not None else MAIL_POLL_S
 
@@ -394,6 +396,7 @@ class _RunLoop:
                 continue
             ctx = self._context(stage)
             report, gate, outcome = self._run_stage(stage, ctx)
+            self._take_back_unsent()
             self.tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
             if outcome is not None and outcome.question is not None:
                 end = self._question(stage, report, outcome.question)
@@ -425,19 +428,30 @@ class _RunLoop:
             inbox=self._inbox(stage) if self._agent_stage(stage) else None,
         )
 
-    def _inbox(self, stage: Stage) -> Callable[[], list[str]]:
-        """The agent's inbox: `info` messages, settled applied as they are handed over (the runner sends each one).
-        Other types wait for the next stage boundary."""
+    def _inbox(self, stage: Stage) -> Inbox:
+        """The agent's inbox: `info` messages, settled applied once the runner sent them to the agent. Notes it read
+        but never sent go back to `unshown` after the stage (`_take_back_unsent`). Other types wait for the next
+        stage boundary."""
 
-        def read() -> list[str]:
+        def sent(message: MailMessage) -> None:
+            if self.handed.pop(message.id, None) is None:
+                return
+            note = f"sent to the {stage} agent during its run"
+            self.client.settle_message(self.run_id, message.id, applied=True, note=note)
+            self.notes.append(message.body)
+
+        def read() -> list[InboxNote]:
             found = self.client.messages(self.run_id, types=frozenset({MessageType.INFO}))
             for message in found:
-                note = f"sent to the {stage} agent during its run"
-                self.client.settle_message(self.run_id, message.id, applied=True, note=note)
-                self.notes.append(message.body)
-            return [f"From {m.sender}:\n\n{m.body.strip()}" for m in found]
+                self.handed[message.id] = message
+            return [InboxNote(f"From {m.sender}:\n\n{m.body.strip()}", functools.partial(sent, m)) for m in found]
 
         return read
+
+    def _take_back_unsent(self) -> None:
+        """After an agent stage: notes its runner read but never sent wait for the next agent stage."""
+        unsent, self.handed = list(self.handed.values()), {}
+        self.unshown.extend(unsent)
 
     def _agent_stage(self, stage: Stage) -> bool:
         """Plan, Tests and Implement (also as dummies), and Review when an agent runs it."""

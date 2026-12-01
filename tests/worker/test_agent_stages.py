@@ -382,9 +382,11 @@ def test_stage_returns_question(tmp_path: Path) -> None:
 def test_agent_stage_passes_inbox(tmp_path: Path) -> None:
     import dataclasses
 
+    from app.agents.base import InboxNote
+
     runner = FakeRunner(script=_write_plan(VALID))  # type: ignore[arg-type]
 
-    def inbox() -> list[str]:
+    def inbox() -> list[InboxNote]:
         return []
 
     ctx = dataclasses.replace(_ctx(tmp_path, Stage.PLAN), inbox=inbox)
