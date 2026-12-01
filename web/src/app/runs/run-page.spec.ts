@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ConfirmationService, MessageService } from 'primeng/api';
 import { of } from 'rxjs';
@@ -35,6 +35,10 @@ function run(extra: Partial<RunOut> = {}): RunOut {
 }
 
 async function render(r: RunOut, events: RunEvent[] = []): Promise<HTMLElement> {
+  return (await renderFixture(r, events)).nativeElement as HTMLElement;
+}
+
+async function renderFixture(r: RunOut, events: RunEvent[] = []): Promise<ComponentFixture<RunPage>> {
   TestBed.configureTestingModule({
     imports: [RunPage],
     providers: [
@@ -53,7 +57,7 @@ async function render(r: RunOut, events: RunEvent[] = []): Promise<HTMLElement> 
   fixture.detectChanges();
   await fixture.whenStable();
   fixture.detectChanges();
-  return fixture.nativeElement as HTMLElement;
+  return fixture;
 }
 
 describe('RunPage', () => {
@@ -63,6 +67,72 @@ describe('RunPage', () => {
     expect(el.querySelector('img')).toBeNull();
     expect(el.textContent).toContain(HOSTILE);
     expect(el.querySelector('.logs')?.textContent).toContain(HOSTILE);
+  });
+
+  it('puts the run title and status in the heading', async () => {
+    const el = await render(run({ request_text: 'Add greetings\nmore', status: 'AWAITING_APPROVAL' }));
+    const h1 = el.querySelector('h1') as HTMLElement;
+    expect(h1.textContent).toContain('Add greetings');
+    expect(h1.querySelector('p-tag')?.textContent).toContain('AWAITING_APPROVAL');
+  });
+
+  it('shows the nine pipeline steps with their state', async () => {
+    const pr = { stage: 'pr' as const, attempt: 1, status: 'running' as const, summary: null, checkpoint_sha: null,
+      started_at: '2026-12-01T10:00:00Z', ended_at: null, input_tokens: null, output_tokens: null, cost_usd: null };
+    const el = await render(run({ status: 'AWAITING_APPROVAL', current_stage: 'pr', stages: [pr] }));
+    const steps = el.querySelectorAll('.stepper .step');
+    expect(steps.length).toBe(9);
+    expect(steps[8].classList).toContain('waiting');
+    expect(steps[8].classList).toContain('pr');
+  });
+
+  it('shows a banner with the pending approval', async () => {
+    const el = await render(run({ pending_approval_id: 7 }));
+    const link = el.querySelector('.approval-banner a.approval-link') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/approvals/7');
+    expect(link.textContent).toContain('Open pending approval');
+  });
+
+  it('links the work item in the breadcrumb', async () => {
+    const el = await render(run());
+    const crumb = [...el.querySelectorAll('nav[aria-label="Breadcrumb"] a')].find((a) => a.textContent?.includes('Work item #5'));
+    expect(crumb?.getAttribute('href')).toBe('/work-items/5');
+  });
+
+  it('filters the log by stage and by warnings', async () => {
+    const plan = { id: 1, ts: '2026-12-01T10:00:00Z', stage: 'plan' as const, level: 'info', text: 'planning' };
+    const impl = { id: 2, ts: '2026-12-01T10:01:00Z', stage: 'implement' as const, level: 'warning', text: 'retrying' };
+    const fixture = await renderFixture(run(), [{ kind: 'log', line: plan }, { kind: 'log', line: impl }]);
+    const el = fixture.nativeElement as HTMLElement;
+    const chip = (name: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('.filters button')].find((b) => b.textContent?.trim() === name)!;
+    const lines = () => el.querySelectorAll('.logs .line').length;
+    expect(lines()).toBe(2);
+    chip('Warnings').click();
+    fixture.detectChanges();
+    expect(lines()).toBe(1);
+    expect(chip('Warnings').getAttribute('aria-pressed')).toBe('true');
+    chip('plan').click();
+    fixture.detectChanges();
+    expect(el.querySelector('.logs .line')?.textContent).toContain('planning');
+    chip('All').click();
+    fixture.detectChanges();
+    expect(lines()).toBe(2);
+  });
+
+  it('stops following the log when the user scrolls up', async () => {
+    const fixture = await renderFixture(run());
+    const page = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+    expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(true);
+    page.onScroll({ scrollTop: 0, clientHeight: 100, scrollHeight: 500 } as HTMLElement);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(false);
+    page.onScroll({ scrollTop: 400, clientHeight: 100, scrollHeight: 500 } as HTMLElement);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect((el.querySelector('#follow') as HTMLInputElement).checked).toBe(true);
   });
 
   it('shows the launcher', async () => {
