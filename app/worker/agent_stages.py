@@ -125,7 +125,7 @@ def _run_agent(
         ctx.client.log(run_id, stage, "info", f"agent {event.kind}: {event.text}")
 
     runner = deps.runner_factory(ctx, log_prefix or f"{stage}-{ctx.attempt}")
-    result = runner.run(profile, prompt, ctx.workspace.root, on_event)
+    result = runner.run(profile, prompt, ctx.workspace.root, on_event, inbox=ctx.inbox)
     asked = read_question(ctx) if question_output is not None else None
     if asked is not None:  # the agent stopped to ask: no checks run on a half-done stage
         return result, StageReport(

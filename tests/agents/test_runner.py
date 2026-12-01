@@ -176,3 +176,43 @@ def test_ask_human_in_conversation(tmp_path: Path) -> None:
     assert result.status == "finished"
     assert json.loads(out.read_text()) == {"question": "Which port?", "options": ["8080", "9090"]}
     assert any("question recorded; call finish" in e.text for e in events if e.kind == "observation")
+
+
+def test_runner_injects_info_between_turns(tmp_path: Path) -> None:
+    from tests.agents.llm import RecordingLLM
+
+    repo = _repo(tmp_path)
+    llm = RecordingLLM.from_messages([tool_call("glob", pattern="*"), finish("noted")])
+    polls: list[float] = []
+    notes = [["use UTC"]]
+
+    def inbox() -> list[str]:
+        polls.append(0.0)
+        return notes.pop(0) if notes else []
+
+    runner = _runner(tmp_path, llm)
+    runner._clock = lambda: 100.0  # a frozen clock: at most one poll in any 2 s
+    result = runner.run(_profile(), "do it", repo, lambda e: None, inbox=inbox)
+    assert result.status == "finished", result.error
+    requests = llm.requests
+    assert len(requests) == 2
+    assert "## Note from a human" not in requests[0]
+    assert "## Note from a human" in requests[1] and "use UTC" in requests[1]
+    assert len(polls) == 1
+
+
+def test_runner_without_inbox_unchanged(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    llm = TestLLM.from_messages([tool_call("glob", pattern="*"), finish("done")])
+    assert _runner(tmp_path, llm).run(_profile(), "do it", repo, lambda e: None).status == "finished"
+
+
+def test_runner_inbox_error_is_ignored(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    llm = TestLLM.from_messages([tool_call("glob", pattern="*"), finish("done")])
+
+    def inbox() -> list[str]:
+        raise RuntimeError("control plane hiccup")
+
+    result = _runner(tmp_path, llm).run(_profile(), "do it", repo, lambda e: None, inbox=inbox)
+    assert result.status == "finished"

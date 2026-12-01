@@ -86,6 +86,8 @@ class StageContext:
     base_sha: str = ""  # the run base: the base-branch commit cloned at setup
     attempt: int = 1  # attempt number of this stage in this run
     feedback: str | None = None  # the latest feedback-N.md text addressed to this stage
+    # Agent stages: human `info` notes sent while the stage runs (texts to give the agent between turns).
+    inbox: Callable[[], list[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -418,7 +420,22 @@ class _RunLoop:
             base_sha=self.base_sha,
             attempt=self.attempts[stage],
             feedback=feedback,
+            inbox=self._inbox(stage) if self._agent_stage(stage) else None,
         )
+
+    def _inbox(self, stage: Stage) -> Callable[[], list[str]]:
+        """The agent's inbox: `info` messages, settled applied as they are handed over (the runner sends each one).
+        Other types wait for the next stage boundary."""
+
+        def read() -> list[str]:
+            found = self.client.messages(self.run_id, types=frozenset({MessageType.INFO}))
+            for message in found:
+                note = f"sent to the {stage} agent during its run"
+                self.client.settle_message(self.run_id, message.id, applied=True, note=note)
+                self.notes.append(message.body)
+            return [f"From {m.sender}:\n\n{m.body.strip()}" for m in found]
+
+        return read
 
     def _agent_stage(self, stage: Stage) -> bool:
         """Plan, Tests and Implement (also as dummies), and Review when an agent runs it."""

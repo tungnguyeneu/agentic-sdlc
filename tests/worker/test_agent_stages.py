@@ -263,8 +263,8 @@ class ReviewRunner(FakeRunner):
         super().__init__()
         self.reviews = list(reviews)
 
-    def run(self, profile, prompt, workdir, on_event, session_id=None):  # type: ignore[no-untyped-def]
-        result = super().run(profile, prompt, workdir, on_event, session_id)
+    def run(self, profile, prompt, workdir, on_event, session_id=None, inbox=None):  # type: ignore[no-untyped-def]
+        result = super().run(profile, prompt, workdir, on_event, session_id, inbox)
         review = self.reviews.pop(0) if len(self.reviews) > 1 else self.reviews[0]
         if review is not None:
             assert profile.review_output is not None
@@ -377,3 +377,16 @@ def test_stage_returns_question(tmp_path: Path) -> None:
     runner2 = FakeRunner(script=_write_plan(VALID))  # type: ignore[arg-type]
     outcome = make_agent_handlers(_deps(runner2))[Stage.PLAN](ctx)
     assert isinstance(outcome, StageOutcome) and outcome.question is None and outcome.report.passed
+
+
+def test_agent_stage_passes_inbox(tmp_path: Path) -> None:
+    import dataclasses
+
+    runner = FakeRunner(script=_write_plan(VALID))  # type: ignore[arg-type]
+
+    def inbox() -> list[str]:
+        return []
+
+    ctx = dataclasses.replace(_ctx(tmp_path, Stage.PLAN), inbox=inbox)
+    make_agent_handlers(_deps(runner))[Stage.PLAN](ctx)
+    assert runner.inboxes == [inbox]

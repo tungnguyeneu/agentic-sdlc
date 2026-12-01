@@ -42,4 +42,8 @@ class AgentRunner(Protocol):
         workdir: Path,
         on_event: Callable[[AgentEvent], None],
         session_id: str | None = None,
-    ) -> AgentResult: ...
+        inbox: Callable[[], list[str]] | None = None,
+    ) -> AgentResult:
+        """`inbox`, polled between agent turns (never mid tool call), returns human notes to send to the agent as
+        user messages (architecture §7)."""
+        ...

@@ -24,12 +24,18 @@ class RecordingLLM(TestLLM):
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         self._sent: list[str] = []
+        self._requests: list[str] = []  # the whole text of each request, in order
+
+    @property
+    def requests(self) -> list[str]:
+        return list(self._requests)
 
     @property
     def sent_text(self) -> str:
         return "\n".join(self._sent)
 
     def completion(self, messages: list[Message], *args: Any, **kwargs: Any) -> LLMResponse:
-        for message in messages:
-            self._sent.extend(c.text for c in message.content if isinstance(c, TextContent))
+        texts = [c.text for message in messages for c in message.content if isinstance(c, TextContent)]
+        self._sent.extend(texts)
+        self._requests.append("\n".join(texts))
         return super().completion(messages, *args, **kwargs)

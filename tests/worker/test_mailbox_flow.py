@@ -155,3 +155,50 @@ def test_unread_notes_rejected_at_end(tmp_path: Path) -> None:
     finish = [i for i, (name, _) in enumerate(client.calls) if name == "finish_run"][-1]
     settle = [i for i, (name, _) in enumerate(client.calls) if name == "settle_message"][-1]
     assert settle < finish  # settled while the run is still live
+
+
+def test_info_during_implement_settled(tmp_path: Path) -> None:
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous")
+    received: list[list[str]] = []
+    implement = Implement()
+
+    def implement_with_inbox(ctx: StageContext) -> StageReport:
+        assert ctx.inbox is not None
+        client.mailbox.append(mail(5, T.INFO, "log in UTC", sender="ann"))
+        client.mailbox.append(mail(6, T.PAUSE))  # not for the agent: waits for the next boundary
+        received.append(ctx.inbox())
+        received.append(ctx.inbox())
+        return implement(ctx)
+
+    factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    client.mail_after[Stage.IMPLEMENT] = [mail(7, T.RESUME)]
+    status = run_worker(
+        1,
+        client,
+        workspace_factory=factory,
+        handlers={Stage.IMPLEMENT: implement_with_inbox},
+        allowlists=ALLOWLISTS,
+        human=HumanLoop(poll_s=0),
+        publisher=Publisher(username=None, token_file=None),
+    )
+    assert status is RunStatus.DONE
+    assert received == [["From ann:\n\nlog in UTC"], []]
+    assert client.settled[0] == (5, True, "sent to the implement agent during its run")
+    assert client.settled[1:] == [(6, True, "paused"), (7, True, "resumed")]
+    assert "- log in UTC" in client.opened[-1][1]
+
+
+def test_gate_stages_get_no_inbox(tmp_path: Path) -> None:
+    contexts: list[StageContext] = []
+
+    def record(ctx: StageContext) -> StageReport:
+        contexts.append(ctx)
+        return StageReport(stage=ctx.stage, passed=True)
+
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    client = RecordingClient(repository_url=url, autonomy="autonomous")
+    factory = local_workspace_factory(tmp_path / "work", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    run_worker(1, client, workspace_factory=factory, handlers={Stage.BUILD: record, Stage.PLAN: record})
+    by_stage = {c.stage: c for c in contexts}
+    assert by_stage[Stage.PLAN].inbox is not None and by_stage[Stage.BUILD].inbox is None

@@ -1,5 +1,8 @@
 """`AgentRunner` on the OpenHands SDK: one `Conversation` per stage attempt in the run's clone (architecture §4)."""
 
+import logging
+import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -7,7 +10,7 @@ from typing import Any
 from openhands.sdk import Agent, LocalConversation
 from openhands.sdk.context import AgentContext
 from openhands.sdk.conversation import ConversationExecutionStatus
-from openhands.sdk.event import ActionEvent, Event
+from openhands.sdk.event import ActionEvent, Event, ObservationEvent
 from openhands.sdk.event.conversation_error import ConversationErrorEvent
 from openhands.sdk.llm import LLM
 from openhands.sdk.tool.builtins import FinishAction
@@ -19,6 +22,9 @@ from app.agents.openhands.tools import tool_specs
 from app.agents.profiles import AgentProfile
 
 MAX_ITERATIONS_CODE = "MaxIterationsReached"
+INBOX_POLL_S = 2.0  # the inbox is read at most this often, after a tool observation
+NOTE_HEADER = "## Note from a human\n\n"
+logger = logging.getLogger(__name__)
 
 
 def _error(exc: BaseException) -> str:
@@ -51,6 +57,7 @@ class OpenHandsRunner:
         self._state_dir = state_dir
         self._log_prefix = log_prefix
         self._llm = llm
+        self._clock: Callable[[], float] = time.monotonic
 
     def _make_llm(self, profile: AgentProfile) -> LLM:
         if self._llm is not None:
@@ -71,14 +78,44 @@ class OpenHandsRunner:
         workdir: Path,
         on_event: Callable[[AgentEvent], None],
         session_id: str | None = None,
+        inbox: Callable[[], list[str]] | None = None,
     ) -> AgentResult:
         redact = Redactor([self._api_key.get_secret_value()])
         final: list[str] = []
         errors: list[str] = []
         max_iterations = False
+        notes: list[str] = []  # read from the inbox, not yet sent
+        notes_lock = threading.Lock()
+        wake = threading.Event()
+        last_poll: float | None = None
+        run_thread = threading.get_ident()
+
+        def poll_inbox() -> None:
+            nonlocal last_poll
+            now = self._clock()
+            if inbox is None or (last_poll is not None and now - last_poll < INBOX_POLL_S):
+                return
+            last_poll = now
+            try:
+                found = inbox()
+            except Exception:
+                logger.warning("agent inbox read failed", exc_info=True)
+                return
+            if not found:
+                return
+            with notes_lock:
+                notes.extend(found)
+            # One pause per batch. On the run thread the SDK's state lock is reentrant: the pause takes effect when
+            # the current step ends. From another thread (a tool's worker) the pauser thread waits for the lock.
+            if threading.get_ident() == run_thread:
+                conversation.pause()
+            else:
+                wake.set()
 
         def callback(event: Event) -> None:
             nonlocal max_iterations
+            if isinstance(event, ObservationEvent):
+                poll_inbox()
             if isinstance(event, ActionEvent) and isinstance(event.action, FinishAction):
                 final.append(redact(event.action.message))
             if isinstance(event, ConversationErrorEvent) and event.code == MAX_ITERATIONS_CODE:
@@ -120,14 +157,39 @@ class OpenHandsRunner:
             visualizer=None,
         )
         error: str | None = None
+        stopping = threading.Event()
+
+        def pauser() -> None:
+            # pause() waits for the state lock, which the run loop holds during a step: it lands between steps,
+            # never mid tool call.
+            while wake.wait() and not stopping.is_set():
+                wake.clear()
+                conversation.pause()
+
+        pause_thread = threading.Thread(target=pauser, name="agent-inbox-pauser", daemon=True)
+        if inbox is not None:
+            pause_thread.start()
         try:
             # The SDK's @observe decorator erases these signatures (mypy's verdict even depends on its cache state),
             # so they are called through an untyped reference.
             untyped: Any = conversation
             untyped.send_message(prompt)
-            untyped.run()
+            while True:
+                untyped.run()
+                with notes_lock:
+                    batch, notes[:] = list(notes), []
+                paused = conversation.state.execution_status is ConversationExecutionStatus.PAUSED
+                if not batch and not paused:
+                    break
+                for text in batch:  # also after the agent finished: it reads the note and may act on it
+                    untyped.send_message(NOTE_HEADER + text)
         except Exception as exc:
             error = redact(_error(exc))
+        finally:
+            stopping.set()
+            wake.set()
+            if pause_thread.is_alive():
+                pause_thread.join(timeout=5)
         status = self._status(conversation.state.execution_status, error, max_iterations)
         if status == "error" and error is None and errors:
             error = errors[-1]  # the SDK caught it (e.g. an authentication error) and only reported an event
