@@ -372,29 +372,32 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 - `audit_event` (actor, action, target, payload, ts)
 
 ## 9. Internal API (worker → control plane)
-Authenticated by a short-lived run-scoped token, read from a secret file.
+Authenticated by a short-lived run-scoped token, read from a secret file. Every path is under `/internal/v1/` and
+every call sends `X-SDLC-Contract: 1`; the table lists the purpose of each call (the M8 list below has the paths
+as built).
 
 | Call | Purpose |
 |---|---|
-| `GET /internal/runs/{id}/job` | Job, repo, branch, entry stage, config, request text |
-| `POST /internal/runs/{id}/stages/{stage}` | Stage start / result, gate results, checkpoint SHA |
-| `POST /internal/runs/{id}/logs` | Batched log lines (fanned out to UI via SSE) |
-| `PUT /internal/runs/{id}/artifacts/{name}` | Reports, diffs, plan, feedback files |
-| `POST /internal/runs/{id}/approvals` | Create approval request or question |
-| `GET /internal/runs/{id}/inbox?wait=30` | Long-poll: decisions, messages, pause/cancel |
-| `POST /internal/runs/{id}/heartbeat` | Liveness |
-| `POST /internal/runs/{id}/finish` | Run outcome (`DONE` or `FAILED`, with error) |
-| `POST /internal/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
+| `GET /internal/v1/runs/{id}/job` | Job, repo, branch, entry stage, config, request text |
+| `POST /internal/v1/runs/{id}/stages/{stage}` | Stage start / result, gate results, checkpoint SHA |
+| `POST /internal/v1/runs/{id}/logs` | Batched log lines (fanned out to UI via SSE) |
+| `PUT /internal/v1/runs/{id}/artifacts/{name}` | Reports, diffs, plan, feedback files |
+| `POST /internal/v1/runs/{id}/approvals` | Create approval request or question |
+| `GET /internal/v1/runs/{id}/inbox?wait=30` | Long-poll: decisions, messages, pause/cancel |
+| `POST /internal/v1/runs/{id}/heartbeat` | Liveness |
+| `POST /internal/v1/runs/{id}/finish` | Run outcome (`DONE` or `FAILED`, with error) |
+| `POST /internal/v1/runs/{id}/pr` | Control plane creates or updates the PR (after the worker has pushed) |
 
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
 - Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1), with a token read from a file.
 - `ControlPlaneClient` has one implementation, over HTTP: `/internal/v1/runs/{id}/...` with the run token and the `X-SDLC-Contract: 1` header (another major: `426`). `packages/contract/openapi.json` and `schemas/*.json` are the checked-in contract.
-- M8 internal API as built: `/internal/runs/{id}/` + `job`, `stages/{stage}/start`, `stages/{stage}/finish`, `logs`
+- M8 internal API as built (under `/internal/v1/` since A): `/internal/v1/runs/{id}/` + `job`, `stages/{stage}/start`, `stages/{stage}/finish`, `logs`
   (≤ 500 lines), `heartbeat`, `artifacts/{name}` (PUT, ≤ 16 MB), `finish`, `human-requests` (POST) and
   `human-requests/{rid}?wait=` (≤ 30 s), `pr`. Bearer run token (sha256 in `run.worker_token_hash`, issued at
-  launch); 401 without a valid token, 409 once the run has ended. The routes delegate to the in-process client.
+  launch); 401 without a valid token, 409 once the run has ended, 426 for a missing or other contract major. The
+  routes delegate to `WorkerApi` (the control plane's side of the contract).
 - M6 client calls: `request_human(run_id, request) -> id` (the approvals POST), `human_reply(run_id, id, wait_s)`
-  (the inbox long-poll; in-process it polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
+  (the inbox long-poll; `WorkerApi` polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
   (the PR call; no PR, and the API token is never sent, for a repository outside `SDLC_GIT_BASE_URL` or while
   no API token file is set: the branch is still pushed).
 - M9 internal calls: `messages(run_id, types, wait_s)` (`GET messages?types=info,pause&wait=`, ≤ 30 s long poll;
@@ -678,7 +681,7 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   `gate_result` writes).
 - 2026-12-01 (M8): workers in containers talk to the control plane only over the internal API with a run-scoped
   token issued at launch (only its sha256 is stored). The routes delegate to the in-process client, so both
-  launchers share one implementation. The HTTP client batches log lines, redacts exact secret values (log text, run
+  launchers share one implementation (since A: `WorkerApi`, and every worker uses HTTP). The HTTP client batches log lines, redacts exact secret values (log text, run
   errors) and retries only connection errors.
 - 2026-12-01 (M8): `DockerLauncher` uses the Docker CLI, not an SDK. Containers run as the host user, read-only, with
   all capabilities dropped and limits. Secrets are read-only file mounts under `/run/secrets/`; the Git API token is
@@ -702,4 +705,4 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   chosen per run (`local` subprocess or `docker`). Agent prompts are files (`prompts/common/<step>/`, the stack's
   `prompts/<step>/`), hashed in each run's log. Spec: docs/superpowers/specs/2026-12-01-control-plane-worker-split-design.md.
 - 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
-  container runs one run, because it mounts only that run's directory.
+  container runs one run, because it mounts only that run's directory. (Removed in A.)

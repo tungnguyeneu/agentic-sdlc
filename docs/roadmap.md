@@ -130,19 +130,44 @@ both are applied and listed in the PR. `info` delivery into a running agent betw
 scripted LLM, not yet with a real model. Idle reuse works for in-process workers (off by default); worker containers
 run one run.
 
+## After V1 — sub-projects (spec: docs/superpowers/specs/2026-12-01-control-plane-worker-split-design.md)
+Order: A, B, E, D, C (D may move earlier: it needs only the public API).
+
+### A — Control plane and worker split
+- uv workspace: `contract`, `control-plane`, `worker-core`, `worker-java`; the control plane and the workers share
+  only the contract (`tests/test_architecture.py`).
+- Internal API under `/internal/v1` with a contract header; checked-in OpenAPI and JSON Schemas.
+- Launcher per run: `local` (subprocess) or `docker`. In-process workers and idle reuse removed.
+- Agent prompts as files: `prompts/common/<step>/` and the stack's `prompts/<step>/`, hashed in each run's log.
+
+Status (2026-12-01): built.
+
+### B — Pipeline definitions and specialised workers
+A worker type declares its steps, prompts, path rules and gates as data; a specialised pipeline runs in its stack's
+image. First: Java coverage remediation started from the UI, with its own gates, work item and PR.
+
+### E — Kubernetes
+`K8sJobLauncher` (one Job per run, a Secret per run mounted as files), Helm chart, image builds in CI,
+NetworkPolicies.
+
+### D — Operator MCP server
+Claude Code or OpenCode drive the control plane over the public API and may answer approvals they can judge
+(actor `operator:<client>`).
+
+### C — Python and Angular packs
+`packages/worker-python`, `packages/worker-angular`, each with its image and prompts.
+
 ## Later (not V1)
 - `ScmClient` adapters for Bitbucket, GitHub, GitLab.
 - OIDC login, multiple users, roles, optional four-eyes approvals.
 - Optional BDD per repository (Gherkin in the plan stage, run by the stack pack's BDD tool).
-- Python and Angular stack packs: worker images, commands, parsers (Cobertura, lcov, SARIF), dependency checks,
-  agent profiles and skills; sample repositories for end-to-end tests.
+- Python and Angular stack packs (sub-project C): parsers (Cobertura, lcov, SARIF), dependency checks, sample
+  repositories for end-to-end tests.
 - Sandbox (architecture §12.4): first `runner` / `sandbox` users in one container with an exec service and a trusted
   repository fed by verified bundles; then a separate sandbox container with its own network and gVisor; LLM key
   held by a gateway. Required before sensitive repositories.
 - Automated "dependency declarations only" check on build-file diffs.
-- `K8sJobLauncher`, suspend/resume from checkpoints (PVC or re-clone of the run branch),
-  Helm chart; worker and sandbox as separate pods.
-- Specialised workers: raise test coverage, fix Sonar issues, other maintenance tasks on existing code.
+- Suspend/resume from checkpoints (PVC or re-clone of the run branch); worker and sandbox as separate pods (after E).
 - Second `AgentRunner` adapter (LangChain Deep Agents) and a bake-off against OpenHands on 10–15 real tickets with the
   same model: cost per green PR, steps per stage, gate loops, escalations, human change requests.
 - PIT mutation-testing gate; AST check of stub bodies if the red gate proves insufficient; import PR review comments
