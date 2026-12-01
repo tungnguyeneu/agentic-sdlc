@@ -119,6 +119,47 @@ describe('pipelineSteps', () => {
     expect(steps[8].state).toBe('waiting');
   });
 
+  it('marks a passed plan waiting for its approval', () => {
+    const steps = pipelineSteps(run({ status: 'AWAITING_APPROVAL', current_stage: 'plan', stages: [row({})] }), NOW);
+    expect(steps[0].state).toBe('waiting');
+  });
+
+  it('marks a failed stage waiting during an escalation', () => {
+    const steps = pipelineSteps(
+      run({ status: 'ESCALATED', current_stage: 'build', stages: [row({ stage: 'build', status: 'failed' })] }),
+      NOW,
+    );
+    expect(steps[3].state).toBe('waiting');
+  });
+
+  it('shows stages after the current one as not yet run in this pass', () => {
+    const steps = pipelineSteps(
+      run({
+        current_stage: 'implement',
+        stages: [
+          row({ stage: 'plan' }),
+          row({ stage: 'tests' }),
+          row({ stage: 'implement' }),
+          row({ stage: 'build' }),
+          row({ stage: 'coverage', status: 'failed', summary: 'coverage: 70%' }),
+          row({ stage: 'implement', attempt: 2, status: 'running', ended_at: null }),
+        ],
+      }),
+      NOW,
+    );
+    expect(steps[2]).toMatchObject({ state: 'running', attempts: 2 });
+    expect(steps[3]).toMatchObject({ state: 'todo', summary: 'earlier pass: passed' });
+    expect(steps[5]).toMatchObject({ state: 'todo', summary: 'earlier pass: failed' });
+  });
+
+  it('does not treat a parked run as ended', () => {
+    const steps = pipelineSteps(
+      run({ status: 'PARKED', current_stage: 'pr', stages: [row({ stage: 'pr', status: 'running', ended_at: null })] }),
+      NOW,
+    );
+    expect(steps[8].state).toBe('waiting');
+  });
+
   it('shows a running stage of an ended run as failed', () => {
     const steps = pipelineSteps(
       run({ status: 'FAILED', stages: [row({ stage: 'tests', status: 'running', ended_at: null })] }),

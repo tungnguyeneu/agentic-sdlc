@@ -1,7 +1,10 @@
-import { ENDED, PIPELINE, RepositoryOut, RequestKind, RunOut, RunStatus, Stage, StageOut } from '../api/models';
+import { PIPELINE, RepositoryOut, RequestKind, RunOut, RunStatus, Stage, StageOut } from '../api/models';
 
-/** Run states in which the current stage waits for a human. */
-export const WAITING: readonly RunStatus[] = ['AWAITING_APPROVAL', 'AWAITING_INPUT', 'ESCALATED', 'PAUSED'];
+/** Run states in which the current stage waits for a human (a parked run can still be resumed or cancelled). */
+export const WAITING: readonly RunStatus[] = ['AWAITING_APPROVAL', 'AWAITING_INPUT', 'ESCALATED', 'PAUSED', 'PARKED'];
+
+/** Run states that never change again (`sdlc_contract.states` TERMINAL). */
+const TERMINAL: readonly RunStatus[] = ['DONE', 'FAILED', 'CANCELLED', 'INTERRUPTED'];
 
 /** The stage each approval kind belongs to. */
 export const APPROVAL_STAGE: Record<'plan' | 'tests' | 'pre_pr', Stage> = { plan: 'plan', tests: 'tests', pre_pr: 'pr' };
@@ -56,16 +59,24 @@ function stepState(run: RunOut, latest: StageOut | undefined): StepState {
   if (!latest) {
     return 'todo';
   }
-  if (latest.status !== 'running') {
-    return latest.status;
-  }
-  if (ENDED.includes(run.status)) {
-    return 'failed';
-  }
+  // The worker finishes a stage's row before most human waits (plan and tests approvals, questions, escalations):
+  // the run's current stage is what waits, whatever its row says.
   if (WAITING.includes(run.status) && run.current_stage === latest.stage) {
     return 'waiting';
   }
-  return 'running';
+  if (latest.status !== 'running') {
+    return latest.status;
+  }
+  return TERMINAL.includes(run.status) ? 'failed' : 'running';
+}
+
+/** Whether `stage` comes after the stage a live run is on: its rows are from an earlier pass (a retry or a
+ * re-entry sent the run back), so they do not describe this pass. */
+function supersededStage(run: RunOut, stage: Stage): boolean {
+  if (TERMINAL.includes(run.status) || run.current_stage === null) {
+    return false;
+  }
+  return PIPELINE.indexOf(stage) > PIPELINE.indexOf(run.current_stage);
 }
 
 /** One step per pipeline stage, from the latest attempt of each (retries and re-entries add attempts). */
@@ -73,6 +84,9 @@ export function pipelineSteps(run: RunOut, now: Date = new Date()): PipelineStep
   return PIPELINE.map((stage) => {
     const rows = run.stages.filter((s) => s.stage === stage);
     const latest = rows.at(-1);
+    if (latest && supersededStage(run, stage)) {
+      return { stage, state: 'todo', summary: `earlier pass: ${latest.status}`, duration: '', attempts: rows.length };
+    }
     return {
       stage,
       state: stepState(run, latest),
