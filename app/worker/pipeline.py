@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from app.agents.base import AgentUsage
 from app.agents.triage import Triage
 from app.core.repo_config import RepoConfig, load_repo_config
-from app.core.states import RunStatus, Stage, stages_from
+from app.core.states import PIPELINE, RunStatus, Stage, stages_from
 from app.gates.base import GateResult
 from app.gates.diff import check_diff
 from app.gates.feedback import render_feedback
@@ -150,13 +150,6 @@ def _flag_build_files(
     client.log(run_id, Stage.IMPLEMENT, "warning", f"build files changed: {', '.join(changed)}")
 
 
-def _escalate_budget(client: ControlPlaneClient, run_id: int, stage: Stage, used: int, limit: int) -> RunStatus:
-    error = f"token budget exceeded: {used} > {limit}"
-    client.log(run_id, stage, "warning", error)
-    client.finish_run(run_id, RunStatus.ESCALATED, error=error)
-    return RunStatus.ESCALATED
-
-
 def _run_triage(
     triage: TriageFn, ctx: StageContext, gate: GateResult, report: StageReport
 ) -> tuple[Triage | None, StageReport]:
@@ -185,6 +178,177 @@ def _cap(config: RepoConfig, stage: Stage) -> int:
     return caps
 
 
+class _RunLoop:
+    """The per-run state and the stage loop. Inputs come from the job and the workspace; nothing outlives the run."""
+
+    def __init__(
+        self,
+        run_id: int,
+        client: ControlPlaneClient,
+        job: JobSpec,
+        ws: Workspace,
+        config: RepoConfig,
+        paths: _Paths,
+        *,
+        handlers: Mapping[Stage, StageHandler] | None = None,
+        gate_runner: GateRunner | None = None,
+        heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+        triage: TriageFn | None = None,
+    ) -> None:
+        self.run_id = run_id
+        self.client = client
+        self.job = job
+        self.ws = ws
+        self.config = config
+        self.paths = paths
+        self.handlers = handlers or {}
+        self.gate_runner = gate_runner
+        self.heartbeat_interval_s = heartbeat_interval_s
+        self.triage = triage
+        self.base_sha = self.checkpoint = ws.head()
+        self.stage_checkpoints: dict[Stage, str] = {}
+        self.parents: dict[str, str] = {}  # checkpoint -> the commit it was built on (descent without git)
+        self.attempts: Counter[Stage] = Counter()
+        self.gate_failures: Counter[Stage] = Counter()
+        self.iterations = 0
+        self.tokens = 0
+        self.feedback: dict[Stage, str] = {}
+        self.queue: list[Stage] = list(stages_from(job.entry_stage))
+        self.last_pushed: str | None = None
+        self.human_paths: set[str] = set()
+
+    def run(self) -> RunStatus:
+        while self.queue:
+            stage = self.queue.pop(0)
+            self.attempts[stage] += 1
+            self.client.heartbeat(self.run_id)
+            self.client.stage_started(self.run_id, stage)
+            ctx = self._context(stage)
+            report, gate, _outcome = self._run_stage(stage, ctx)
+            self.tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
+            if report.passed and report.checkpoint_sha is not None:
+                end = self._passed(stage, report)
+            elif gate is not None and not gate.passed and stage in RETRY_TARGET:
+                end = self._check_failed(stage, ctx, report, gate)
+            else:
+                end = self._failed(report)
+            if end is not None:
+                return end
+        self.client.finish_run(self.run_id, RunStatus.DONE)
+        return RunStatus.DONE
+
+    def _context(self, stage: Stage) -> StageContext:
+        return StageContext(
+            job=self.job,
+            stage=stage,
+            client=self.client,
+            workspace=self.ws,
+            repo_config=self.config,
+            base_sha=self.base_sha,
+            attempt=self.attempts[stage],
+            feedback=self.feedback.get(stage),
+        )
+
+    def _run_stage(self, stage: Stage, ctx: StageContext) -> tuple[StageReport, GateResult | None, StageOutcome | None]:
+        gate_result: GateResult | None = None
+        outcome: StageOutcome | None = None
+        try:
+            with _heartbeating(self.client, self.run_id, self.heartbeat_interval_s):
+                if stage not in self.handlers and self.gate_runner is not None and stage in GATE_STAGES:
+                    gate_result = self.gate_runner(stage, ctx)
+                    report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
+                else:
+                    result = self.handlers.get(stage, dummy_stage)(ctx)
+                    if isinstance(result, StageOutcome):
+                        outcome = result
+                        report, gate_result = result.report, result.gate
+                    else:
+                        report = result
+                if report.passed:
+                    report = _checkpoint(self.ws, self.run_id, report, self.checkpoint, self.paths)
+        except Exception as exc:
+            return StageReport(stage=stage, passed=False, summary=_error(exc)), None, None
+        return report, gate_result, outcome
+
+    def _record_checkpoint(self, stage: Stage, sha: str) -> None:
+        self.parents[sha] = self.checkpoint
+        self.checkpoint = sha
+        self.stage_checkpoints[stage] = sha
+
+    def _passed(self, stage: Stage, report: StageReport) -> RunStatus | None:
+        assert report.checkpoint_sha is not None
+        self._record_checkpoint(stage, report.checkpoint_sha)
+        self.feedback.pop(stage, None)
+        self.client.stage_finished(self.run_id, report)
+        pack = self.paths.pack
+        if stage is Stage.IMPLEMENT and pack is not None:
+            _flag_build_files(self.client, self.ws, self.run_id, self.base_sha, self.attempts[stage], pack)
+        return self._over_budget(stage)
+
+    def _over_budget(self, stage: Stage) -> RunStatus | None:
+        limit = self.config.budgets.max_tokens
+        if self.tokens <= limit:
+            return None
+        error = f"token budget exceeded: {self.tokens} > {limit}"
+        self.client.log(self.run_id, stage, "warning", error)
+        return self._escalate(stage, error, suggested=None)
+
+    def _check_failed(self, stage: Stage, ctx: StageContext, report: StageReport, gate: GateResult) -> RunStatus | None:
+        """A check's verdict, not an error: feedback, then retry the target stage unless a cap is hit."""
+        self.iterations += 1
+        self.gate_failures[stage] += 1
+        target = RETRY_TARGET[stage]
+        found: Triage | None = None
+        if stage is Stage.BUILD and self.triage is not None and self.config.optional_gates.triage:
+            before = (report.input_tokens or 0) + (report.output_tokens or 0)
+            found, report = _run_triage(self.triage, ctx, gate, report)
+            self.tokens += (report.input_tokens or 0) + (report.output_tokens or 0) - before
+        self.feedback[target] = render_feedback([gate], iteration=self.iterations)
+        if found is not None:
+            self.feedback[target] += f"\n## Triage\n\n{found.category}: {found.reason}\n"
+        self.client.put_artifact(self.run_id, f"feedback-{self.iterations}.md", self.feedback[target].encode())
+        self.client.stage_finished(self.run_id, report)
+        _reset(self.ws, self.checkpoint)
+        if found is not None and found.category != "impl_bug":
+            return self._escalate(stage, f"triage: {found.category}: {found.reason}", suggested=target)
+        if self.gate_failures[stage] > _cap(self.config, stage) or self.iterations > self.config.retry_caps.global_:
+            self.client.log(self.run_id, stage, "warning", f"retry cap reached after {self.iterations} gate failure(s)")
+            return self._escalate(stage, report.summary or f"{stage} failed", suggested=target)
+        end = self._over_budget(stage)
+        if end is not None:
+            return end
+        self.queue = list(stages_from(target))
+        return None
+
+    def _escalate(self, stage: Stage, error: str, *, suggested: Stage | None) -> RunStatus | None:
+        """The run needs a human. Until M6's escalation actions exist, it ends in ESCALATED."""
+        self.client.finish_run(self.run_id, RunStatus.ESCALATED, error=error)
+        return RunStatus.ESCALATED
+
+    def _failed(self, report: StageReport) -> RunStatus:
+        _reset(self.ws, self.checkpoint)
+        self.client.stage_finished(self.run_id, report)
+        self.client.finish_run(self.run_id, RunStatus.FAILED, error=report.summary)
+        return RunStatus.FAILED
+
+    def _descends(self, sha: str, ancestor: str) -> bool:
+        seen: str | None = sha
+        while seen is not None:
+            if seen == ancestor:
+                return True
+            seen = self.parents.get(seen)
+        return False
+
+    def checkpoint_before(self, stage: Stage) -> str:
+        """The checkpoint of the closest earlier passed stage, else the run base; never behind the last push."""
+        earlier = PIPELINE[: PIPELINE.index(stage)]
+        found = next((self.stage_checkpoints[s] for s in reversed(earlier) if s in self.stage_checkpoints), None)
+        candidate = found or self.base_sha
+        if self.last_pushed is not None and not self._descends(candidate, self.last_pushed):
+            return self.last_pushed
+        return candidate
+
+
 def run_worker(
     run_id: int,
     client: ControlPlaneClient,
@@ -202,7 +366,6 @@ def run_worker(
 
     `pack` supplies the per-stage allowlists, protected paths and ignorable build outputs; explicit `allowlists` win.
     """
-    handlers = handlers or {}
     paths = _Paths(allowlists or {}, protected, pack)
     job = client.get_job(run_id)
     try:
@@ -212,95 +375,21 @@ def run_worker(
         ws = workspace_factory(job)
         ws.clone(job.repository_url, job.base_branch)
         ws.create_branch(job.run_branch)
-        base_sha = checkpoint = ws.head()
+        loop = _RunLoop(
+            run_id,
+            client,
+            job,
+            ws,
+            config,
+            paths,
+            handlers=handlers,
+            gate_runner=gate_runner,
+            heartbeat_interval_s=heartbeat_interval_s,
+            triage=triage,
+        )
     except Exception as exc:
         error = f"workspace setup failed: {_error(exc)}"
         client.log(run_id, None, "error", error)
         client.finish_run(run_id, RunStatus.FAILED, error=error)
         return RunStatus.FAILED
-
-    attempts: Counter[Stage] = Counter()
-    gate_failures: Counter[Stage] = Counter()
-    iterations = 0
-    tokens = 0
-    feedback: dict[Stage, str] = {}
-    queue = list(stages_from(job.entry_stage))
-    while queue:
-        stage = queue.pop(0)
-        attempts[stage] += 1
-        client.heartbeat(run_id)
-        client.stage_started(run_id, stage)
-        ctx = StageContext(
-            job=job,
-            stage=stage,
-            client=client,
-            workspace=ws,
-            repo_config=config,
-            base_sha=base_sha,
-            attempt=attempts[stage],
-            feedback=feedback.get(stage),
-        )
-        gate_result: GateResult | None = None
-        try:
-            with _heartbeating(client, run_id, heartbeat_interval_s):
-                if stage not in handlers and gate_runner is not None and stage in GATE_STAGES:
-                    gate_result = gate_runner(stage, ctx)
-                    report = StageReport(stage=stage, passed=gate_result.passed, summary=gate_result.summary)
-                else:
-                    result = handlers.get(stage, dummy_stage)(ctx)
-                    if isinstance(result, StageOutcome):
-                        report, gate_result = result.report, result.gate
-                    else:
-                        report = result
-                if report.passed:
-                    report = _checkpoint(ws, run_id, report, checkpoint, paths)
-        except Exception as exc:
-            gate_result = None
-            report = StageReport(stage=stage, passed=False, summary=_error(exc))
-
-        tokens += (report.input_tokens or 0) + (report.output_tokens or 0)
-        if report.passed and report.checkpoint_sha is not None:
-            checkpoint = report.checkpoint_sha
-            feedback.pop(stage, None)
-            client.stage_finished(run_id, report)
-            if stage is Stage.IMPLEMENT and pack is not None:
-                _flag_build_files(client, ws, run_id, base_sha, attempts[stage], pack)
-            if tokens > config.budgets.max_tokens:
-                return _escalate_budget(client, run_id, stage, tokens, config.budgets.max_tokens)
-            continue
-
-        if gate_result is not None and not gate_result.passed and stage in RETRY_TARGET:
-            # A check's verdict, not an error: feedback, then retry the target stage unless a cap is hit.
-            iterations += 1
-            gate_failures[stage] += 1
-            target = RETRY_TARGET[stage]
-            found: Triage | None = None
-            if stage is Stage.BUILD and triage is not None and config.optional_gates.triage:
-                before = (report.input_tokens or 0) + (report.output_tokens or 0)
-                found, report = _run_triage(triage, ctx, gate_result, report)
-                tokens += (report.input_tokens or 0) + (report.output_tokens or 0) - before
-            feedback[target] = render_feedback([gate_result], iteration=iterations)
-            if found is not None:
-                feedback[target] += f"\n## Triage\n\n{found.category}: {found.reason}\n"
-            client.put_artifact(run_id, f"feedback-{iterations}.md", feedback[target].encode())
-            client.stage_finished(run_id, report)
-            _reset(ws, checkpoint)
-            if found is not None and found.category != "impl_bug":
-                error = f"triage: {found.category}: {found.reason}"
-                client.finish_run(run_id, RunStatus.ESCALATED, error=error)
-                return RunStatus.ESCALATED
-            if gate_failures[stage] > _cap(config, stage) or iterations > config.retry_caps.global_:
-                client.log(run_id, stage, "warning", f"retry cap reached after {iterations} gate failure(s)")
-                client.finish_run(run_id, RunStatus.ESCALATED, error=report.summary)
-                return RunStatus.ESCALATED
-            if tokens > config.budgets.max_tokens:
-                return _escalate_budget(client, run_id, stage, tokens, config.budgets.max_tokens)
-            queue = list(stages_from(target))
-            continue
-
-        _reset(ws, checkpoint)
-        client.stage_finished(run_id, report)
-        client.finish_run(run_id, RunStatus.FAILED, error=report.summary)
-        return RunStatus.FAILED
-    client.finish_run(run_id, RunStatus.DONE)
-    return RunStatus.DONE
+    return loop.run()
