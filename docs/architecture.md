@@ -700,6 +700,11 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   level; tests and pre-PR approvals follow the level as before.
 - 2026-12-01: follow-up prompts carry earlier jobs (request, PR text, review findings); Implement may edit
   `README.md` and `docs/**`; the Plan prompt lists the paths Tests and Implement may change.
+- 2026-12-01 (UI): the web UI has a top bar (Overview, Runs, Approvals, Repositories, New run) and opens on an
+  Overview page (what needs you, active runs with a pipeline strip, recently finished, repositories). The run page
+  shows a nine-stage stepper, an approval banner and a filterable live log; the approval page keeps the decision form
+  in a sticky side panel; New run uses repository cards and shows which stages will ask for approval (mirroring
+  `required_approvals`). System fonts and no new packages. Spec: docs/superpowers/specs/2026-12-01-web-ui-redesign-design.md.
 - 2026-12-01 (A): the code is a uv workspace of `contract`, `control-plane`, `worker-core` and `worker-java`; the
   control plane and the workers share only the contract. In-process workers and idle reuse are gone; the launcher is
   chosen per run (`local` subprocess or `docker`). Agent prompts are files (`prompts/common/<step>/`, the stack's

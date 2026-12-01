@@ -15,8 +15,9 @@ import { Autonomy, RepositoryOut } from '../api/models';
   selector: 'sdlc-repositories-list',
   imports: [DatePipe, FormsModule, RouterLink, Button, Dialog, InputText, Select, TableModule],
   template: `
+    <div class="page">
     <div class="bar">
-      <h2>Repositories</h2>
+      <h1>Repositories</h1>
       <p-button label="Register repository" icon="pi pi-plus" (onClick)="adding.set(true)" />
     </div>
     <p-table [value]="repositories()" size="small">
@@ -45,6 +46,7 @@ import { Autonomy, RepositoryOut } from '../api/models';
         <p-button type="submit" label="Register" [disabled]="!name.trim() || !url.trim()" />
       </form>
     </p-dialog>
+    </div>
   `,
   styles: `
     .bar { display: flex; justify-content: space-between; align-items: center; }

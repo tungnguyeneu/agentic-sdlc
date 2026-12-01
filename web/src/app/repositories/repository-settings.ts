@@ -16,9 +16,10 @@ import { ConfigForm, RETRY_CAP_KEYS, toConfig, toForm } from './config-form';
   selector: 'sdlc-repository-settings',
   imports: [FormsModule, RouterLink, EditorComponent, Button, Checkbox, InputNumber, InputText, Select],
   template: `
+    <div class="page">
     <a routerLink="/repositories">← Repositories</a>
     @if (repo(); as r) {
-      <h2>{{ r.name }}</h2>
+      <h1>{{ r.name }}</h1>
       <p class="muted">{{ r.url }}</p>
       <form class="grid" (ngSubmit)="save()">
         <label for="autonomy">Autonomy</label>
@@ -61,6 +62,7 @@ import { ConfigForm, RETRY_CAP_KEYS, toConfig, toForm } from './config-form';
         <p-button class="wide" type="submit" label="Save" [disabled]="busy()" />
       </form>
     }
+    </div>
   `,
   styles: `
     .grid { display: grid; grid-template-columns: 14rem 1fr; gap: 0.5rem 1rem; align-items: center; max-width: 50rem; }

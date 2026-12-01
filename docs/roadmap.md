@@ -101,6 +101,10 @@ Status (2026-12-01): built. A Playwright test drives the whole M6 scenario throu
 throwaway control plane (`cd web && npm run e2e`); the real Gitea PR stays covered by
 `SDLC_GITEA_TESTS=1 uv run pytest -m gitea`.
 
+UI redesign (2026-12-01): built. Top bar, Overview home page, run page with a stage stepper and filterable log,
+approval page with a sticky decision panel, New run with repository cards and expected approvals, work item page with
+jobs, mailbox and follow-up (spec: docs/superpowers/specs/2026-12-01-web-ui-redesign-design.md).
+
 ## M8 — Docker worker
 - Multi-stage Dockerfile: `control-plane`, a shared base layer (Python + git + OpenHands SDK), and `worker-java`
   (base layer + Temurin JDK); no Docker inside. The launcher picks the image from the stack pack.

@@ -14,7 +14,8 @@ import { KIND_LABELS } from './approval-page';
   selector: 'sdlc-inbox',
   imports: [DatePipe, RouterLink, TableModule, Tag],
   template: `
-    <h2>Pending approvals</h2>
+    <div class="page">
+    <h1>Pending approvals</h1>
     <p-table [value]="pending()" size="small">
       <ng-template #header>
         <tr><th>Request</th><th>Run</th><th>Stage</th><th>Summary</th><th>Requested</th><th>Expires</th></tr>
@@ -31,6 +32,7 @@ import { KIND_LABELS } from './approval-page';
       </ng-template>
       <ng-template #emptymessage><tr><td colspan="6">Nothing waits for you.</td></tr></ng-template>
     </p-table>
+    </div>
   `,
   styles: `.summary { max-width: 30rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`,
 })

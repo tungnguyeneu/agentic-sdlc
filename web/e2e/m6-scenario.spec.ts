@@ -10,7 +10,7 @@ async function openPendingApproval(page: Page, heading: string): Promise<void> {
   const link = page.getByRole('link', { name: 'Open pending approval' });
   await expect(link).toBeVisible();
   await link.click();
-  await expect(page.getByRole('heading', { level: 2 })).toContainText(heading);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(heading);
 }
 
 test('M6 scenario from the browser', async ({ page }) => {
@@ -39,8 +39,7 @@ test('M6 scenario from the browser', async ({ page }) => {
 
   // 2. Start a run; logs stream in; hostile request text is shown as text.
   await page.goto('/runs/new');
-  await page.locator('p-select').first().click();
-  await page.getByRole('option', { name: 'sample' }).click();
+  await page.getByRole('radio', { name: /sample/ }).check();
   await page.locator('#request').fill(HOSTILE);
   await page.getByRole('button', { name: 'Start run' }).click();
   await expect(page).toHaveURL(/\/runs\/\d+$/);
@@ -81,7 +80,7 @@ test('M6 scenario from the browser', async ({ page }) => {
   await page.getByRole('button', { name: 'Approve' }).click();
 
   // 6. The run ends DONE; no Git API token here, so no PR is opened.
-  await expect(page.locator('h2 p-tag')).toHaveText('DONE');
-  await expect(page.locator('table').first()).toContainText('no PR opened');
+  await expect(page.locator('h1 p-tag')).toHaveText('DONE');
+  await expect(page.locator('details.attempts')).toContainText('no PR opened');
   expect(dialogs).toEqual([]);
 });
