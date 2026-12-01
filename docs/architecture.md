@@ -349,7 +349,8 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 - `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
 - M6 client calls: `request_human(run_id, request) -> id` (the approvals POST), `human_reply(run_id, id, wait_s)`
   (the inbox long-poll; in-process it polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
-  (the PR call; refused for a repository outside `SDLC_GIT_BASE_URL`, no PR while no API token file is set).
+  (the PR call; no PR, and the API token is never sent, for a repository outside `SDLC_GIT_BASE_URL` or while
+  no API token file is set: the branch is still pushed).
 - Public API (no login in V1): `GET /api/approvals?status=&run_id=`, `GET /api/approvals/{id}`,
   `POST /api/approvals/{id}/decision`, `GET /api/runs/{id}/artifacts`, `GET /api/runs/{id}/artifacts/{name}?version=`
   (plain text with `nosniff`, read only from inside the artifact directory).

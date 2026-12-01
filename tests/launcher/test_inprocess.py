@@ -12,7 +12,7 @@ from app.db.models import ApprovalRequest, Artifact
 from app.db.session import session_scope
 from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
-from app.scm.base import PullRequest, ScmError
+from app.scm.base import PullRequest
 from app.worker.client import ControlPlaneClient
 from tests.launcher.helpers import claimed_run, load, queue_run, real_worker, remote_url
 from tests.workspace.gitrepo import SAMPLE_FILES, make_remote
@@ -234,8 +234,9 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
     client = InProcessControlPlaneClient(
         session_factory, artifact_dir=Path("/nonexistent"), scm=lambda: scm, git_base_url="http://localhost:3000/"
     )
-    with pytest.raises(ScmError, match="not on the configured Git host"):
-        client.open_pr(off_host, title="t", body="b")
+    # A repository outside the configured Git host gets no PR (like no API token), never an error after the push.
+    assert client.open_pr(off_host, title="t", body="b") is None
+    assert load(session_factory, off_host).status == RunStatus.RUNNING
     assert client.open_pr(on_host, title="Add x", body="body") == "http://localhost:3000/sdlc/r/pulls/5"
     assert scm.calls == [("http://localhost:3000/sdlc/r.git", f"agent/wi-{on_host}", "main", "Add x", "body")]
     with session_scope(session_factory) as s:
@@ -248,8 +249,8 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
     )
     with session_scope(session_factory) as s:
         RunService(s).get_run(off_host).job.work_item.repository.url = "http://localhost:30000/sdlc/r.git"
-    with pytest.raises(ScmError):
-        sneaky.open_pr(off_host, title="t", body="b")
+    assert sneaky.open_pr(off_host, title="t", body="b") is None
+    assert len(scm.calls) == 1
 
 
 def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: float = 30) -> "ApprovalRequest":

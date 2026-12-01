@@ -67,5 +67,5 @@ class ControlPlaneClient(Protocol):
 
     def open_pr(self, run_id: int, *, title: str, body: str) -> str | None:
         """Create or update the PR for the run branch (control plane token); the run moves to PR_OPEN.
-        Returns the PR URL, or None when no Git host API is configured."""
+        Returns the PR URL, or None when no Git host API is configured or the repository is not on it."""
         ...

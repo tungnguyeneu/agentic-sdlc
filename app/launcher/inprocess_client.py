@@ -20,7 +20,7 @@ from app.core.states import RunStatus, Stage
 from app.core.validation import run_branch_name
 from app.db.models import Artifact
 from app.db.session import session_scope
-from app.scm.base import ScmClient, ScmError
+from app.scm.base import ScmClient
 from app.worker.client import JobSpec, StageReport
 from app.worker.human import RunEnded
 
@@ -157,7 +157,9 @@ class InProcessControlPlaneClient:
             return None
         job = self.get_job(run_id)
         if not on_git_host(job.repository_url, self._git_base_url):
-            raise ScmError("repository is not on the configured Git host")
+            # Never send the API token to another host. Like a missing token: the branch is pushed, no PR is opened.
+            run_logger.warning("run %s: repository is not on the configured Git host; no PR opened", run_id)
+            return None
         try:
             pr = scm.create_or_update_pr(
                 job.repository_url, head=job.run_branch, base=job.base_branch, title=title, body=body
