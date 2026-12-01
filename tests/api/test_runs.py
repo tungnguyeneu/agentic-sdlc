@@ -117,3 +117,39 @@ def test_run_detail_shows_stage_usage(client: TestClient, session_factory: sessi
         )
     stage = client.get(f"/api/runs/{run_id}").json()["stages"][0]
     assert (stage["input_tokens"], stage["output_tokens"], stage["cost_usd"]) == (10, 5, 0.25)
+
+
+def test_cancel_run_states(client: TestClient, session_factory: sessionmaker[Session]) -> None:
+    from datetime import timedelta
+
+    from app.core.approvals import ApprovalService
+    from app.core.human import Decision, HumanRequest, RequestKind, RequestStatus
+    from app.core.states import Stage
+
+    repo_id = make_repo(client)
+    queued = _create(client, repo_id)["id"]
+    r = client.post(f"/api/runs/{queued}/cancel")
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    assert r.json()["error"] == "cancelled by me"
+    running = _create(client, repo_id)["id"]
+    waiting = _create(client, repo_id)["id"]
+    with session_scope(session_factory) as s:
+        svc = RunService(s)
+        svc.transition(running, RunStatus.RUNNING, actor="system")
+        svc.transition(waiting, RunStatus.RUNNING, actor="system")
+        request = HumanRequest(RequestKind.PLAN, Stage.PLAN, "plan", (Decision.APPROVE,))
+        req_id = ApprovalService(s).create(waiting, request, expires_in=timedelta(hours=1)).id
+    assert client.post(f"/api/runs/{running}/cancel").status_code == 409
+    assert client.post("/api/runs/999/cancel").status_code == 404
+    assert client.post(f"/api/runs/{waiting}/cancel").json()["status"] == "CANCELLED"
+    with session_scope(session_factory) as s:
+        assert ApprovalService(s).reply(waiting, req_id).status is RequestStatus.CANCELLED
+
+
+def test_run_out_has_request_and_branch(client: TestClient) -> None:
+    body = _create(client, make_repo(client))
+    assert (body["request_text"], body["run_branch"], body["repository_name"]) == (
+        "add x",
+        f"agent/wi-{body['work_item_id']}",
+        "sample",
+    )

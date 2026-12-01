@@ -3,7 +3,7 @@
 Services flush and never commit; callers own the transaction (session_scope or the API session dependency).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.repo_config import load_repo_config
 from app.core.states import (
     TERMINAL,
     InvalidTransition,
@@ -31,6 +32,18 @@ class NotFound(Exception):
 
 class DuplicateRepository(Exception):
     pass
+
+
+# A run may be cancelled while no worker is changing it: queued, waiting for a human, or parked.
+CANCELLABLE = frozenset(
+    {
+        RunStatus.QUEUED,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_INPUT,
+        RunStatus.ESCALATED,
+        RunStatus.PARKED,
+    }
+)
 
 
 class RunService:
@@ -64,6 +77,32 @@ class RunService:
         self.session.flush()
         self._audit(actor, "repository.created", f"repository:{repo.id}", {"url": url})
         return repo
+
+    def get_repository(self, repo_id: int) -> Repository:
+        repo = self.session.get(Repository, repo_id)
+        if repo is None:
+            raise NotFound(f"repository {repo_id}")
+        return repo
+
+    def update_repository(self, repo_id: int, *, changes: Mapping[str, Any], actor: str) -> Repository:
+        """`changes` may set autonomy_level, build_tool and config; the config is validated (InvalidRepoConfig)."""
+        repo = self.get_repository(repo_id)
+        if "config" in changes:
+            load_repo_config(changes["config"])
+            repo.config = dict(changes["config"])
+        for name in ("autonomy_level", "build_tool"):
+            if name in changes:
+                setattr(repo, name, changes[name])
+        self.session.flush()
+        self._audit(actor, "repository.updated", f"repository:{repo.id}", {"fields": sorted(changes)})
+        return repo
+
+    def cancel_run(self, run_id: int, *, actor: str) -> Run:
+        run = self.get_run(run_id, lock=True)
+        current = RunStatus(run.status)
+        if current not in CANCELLABLE:
+            raise InvalidTransition(current, RunStatus.CANCELLED)
+        return self.transition(run_id, RunStatus.CANCELLED, actor=actor, error=f"cancelled by {actor}")
 
     def create_run(self, *, repository_id: int, base_branch: str, request_text: str, actor: str) -> Run:
         repo = self.session.get(Repository, repository_id)

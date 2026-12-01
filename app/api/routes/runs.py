@@ -11,7 +11,7 @@ from app.api.deps import SessionDep, SettingsDep
 from app.api.schemas import MAX_ID, ArtifactOut, RunCreate, RunOut, StageOut
 from app.core.human import RequestStatus
 from app.core.runs import NotFound, RunService
-from app.core.states import RunStatus
+from app.core.states import InvalidTransition, RunStatus
 from app.db.models import ApprovalRequest, Artifact, Run
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -43,6 +43,9 @@ def to_run_out(run: Run) -> RunOut:
         stages=[StageOut.model_validate(r) for r in run.stage_results],
         pr_url=run.job.work_item.pr_url,
         pending_approval_id=pending,
+        request_text=run.job.request_text,
+        run_branch=run.job.work_item.branch,
+        repository_name=run.job.work_item.repository.name,
     )
 
 
@@ -66,6 +69,17 @@ def get_run(run_id: RunId, session: SessionDep) -> RunOut:
         return to_run_out(RunService(session).get_run(run_id))
     except NotFound as exc:
         raise HTTPException(status_code=404, detail="run not found") from exc
+
+
+@router.post("/{run_id}/cancel")
+def cancel_run(run_id: RunId, session: SessionDep, settings: SettingsDep) -> RunOut:
+    """Cancel a queued, waiting or parked run; a worker waiting for a human sees it and stops."""
+    try:
+        return to_run_out(RunService(session).cancel_run(run_id, actor=settings.local_user))
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail="run not found") from exc
+    except InvalidTransition as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("")

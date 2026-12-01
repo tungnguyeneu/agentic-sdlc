@@ -45,7 +45,16 @@ class RepositoryOut(BaseModel):
     stack: str
     build_tool: str | None
     autonomy_level: str
+    config: dict[str, Any]
     created_at: datetime
+
+
+class RepositoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    autonomy_level: Literal["supervised", "standard", "autonomous"] | None = None
+    build_tool: Literal["gradle", "maven"] | None = None
+    config: dict[str, Any] | None = None
 
 
 class RunCreate(BaseModel):
@@ -83,6 +92,9 @@ class RunOut(BaseModel):
     stages: list[StageOut]
     pr_url: str | None = None
     pending_approval_id: int | None = None
+    request_text: str = ""
+    run_branch: str | None = None
+    repository_name: str = ""
 
 
 class InlineCommentIn(BaseModel):
