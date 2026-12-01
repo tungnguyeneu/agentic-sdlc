@@ -158,3 +158,18 @@ def test_checkpoint_before(tmp_path: Path) -> None:
     loop.last_pushed = shas[Stage.IMPLEMENT]
     assert loop.checkpoint_before(Stage.TESTS) == shas[Stage.IMPLEMENT]  # never behind the pushed commit
     assert loop.checkpoint_before(Stage.SONAR) == shas[Stage.REVIEW]  # a descendant of it: unchanged
+
+
+def test_descends_survives_cycles(tmp_path: Path) -> None:
+    from app.core.repo_config import RepoConfig
+    from app.worker.pipeline import _Paths, _RunLoop
+
+    client, factory, _ = _setup(tmp_path)
+    job = client.get_job(1)
+    ws = factory(job)  # type: ignore[operator]
+    ws.clone(job.repository_url, job.base_branch)
+    loop = _RunLoop(1, client, job, ws, RepoConfig(), _Paths({}, (), None))
+    loop.parents = {"a": "a", "b": "c", "c": "b"}
+    assert not loop._descends("a", "z")
+    assert not loop._descends("b", "z")
+    assert loop._descends("b", "c")

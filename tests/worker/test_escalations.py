@@ -296,3 +296,27 @@ def _with_url(
         publisher=Publisher(username=None, token_file=None, secret_files=()),
     )
     return status, client
+
+
+def test_retry_after_resume_does_not_hang(tmp_path: Path) -> None:
+    """Gate stages commit nothing, so their checkpoint equals the previous one; the descent bookkeeping must not
+    loop on it (review finding: infinite loop in _descends after fix_by_hand)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    url_box: list[str] = []
+
+    def resume(request: HumanRequest) -> HumanDecision:
+        _human_commit(tmp_path, url_box[0], "README.md", "# fixed by hand\n")
+        return HumanDecision(D.RESUME, reentry_stage=Stage.IMPLEMENT, actor="me")
+
+    decisions = [
+        HumanDecision(D.FIX_BY_HAND, actor="me"),
+        resume,
+        HumanDecision(D.RETRY, reentry_stage=Stage.STYLE, actor="me"),
+    ]
+    gates = ScriptedGates({Stage.STYLE: [False] * 5})
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(_with_url, tmp_path, url_box, decisions, gates=gates)
+        status, client = future.result(timeout=30)
+    assert status is RunStatus.DONE, client.names("finish_run")
+    assert _kinds(client) == [RequestKind.ESCALATION, RequestKind.MANUAL_FIX, RequestKind.ESCALATION]

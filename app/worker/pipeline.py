@@ -402,7 +402,8 @@ class _RunLoop:
         return report, gate_result, outcome
 
     def _record_checkpoint(self, stage: Stage, sha: str) -> None:
-        self.parents[sha] = self.checkpoint
+        if sha != self.checkpoint:  # a stage that changed nothing returns the same commit: no new parent link
+            self.parents.setdefault(sha, self.checkpoint)
         self.checkpoint = sha
         self.stage_checkpoints[stage] = sha
 
@@ -688,7 +689,8 @@ class _RunLoop:
         self.client.log(
             self.run_id, stage, "info", f"took {len(changed)} file(s) changed by hand; resuming at {reentry}"
         )
-        self.parents[remote] = pushed
+        if remote != pushed:
+            self.parents[remote] = pushed
         self.last_pushed = self.checkpoint = remote  # the human's commits are on the remote: the new baseline
         for later in stages_from(reentry):
             self.stage_checkpoints.pop(later, None)
@@ -740,7 +742,8 @@ class _RunLoop:
                 protected=self._push_protected(),
                 ignorable=self.paths.ignorable,
             )
-        self.parents[sha] = onto
+        if sha != onto:
+            self.parents[sha] = onto
         self.last_pushed = self.checkpoint = sha
         return sha
 
@@ -789,11 +792,13 @@ class _RunLoop:
         return RunStatus.DONE
 
     def _descends(self, sha: str, ancestor: str) -> bool:
-        seen: str | None = sha
-        while seen is not None:
-            if seen == ancestor:
+        visited: set[str] = set()
+        current: str | None = sha
+        while current is not None and current not in visited:
+            if current == ancestor:
                 return True
-            seen = self.parents.get(seen)
+            visited.add(current)
+            current = self.parents.get(current)
         return False
 
     def checkpoint_before(self, stage: Stage) -> str:
