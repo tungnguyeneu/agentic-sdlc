@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "MessageType": {
+      "enum": [
+        "info",
+        "instruction",
+        "pause",
+        "resume",
+        "cancel"
+      ],
+      "title": "MessageType",
+      "type": "string"
+    }
+  },
+  "description": "A message delivered to a run's worker.",
+  "properties": {
+    "body": {
+      "title": "Body",
+      "type": "string"
+    },
+    "id": {
+      "title": "Id",
+      "type": "integer"
+    },
+    "sender": {
+      "title": "Sender",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/MessageType"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "body",
+    "sender"
+  ],
+  "title": "MailMessage",
+  "type": "object"
+}

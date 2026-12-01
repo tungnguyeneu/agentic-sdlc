@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "Stage": {
+      "enum": [
+        "plan",
+        "tests",
+        "implement",
+        "build",
+        "style",
+        "coverage",
+        "review",
+        "sonar",
+        "pr"
+      ],
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "autonomy": {
+      "default": "supervised",
+      "title": "Autonomy",
+      "type": "string"
+    },
+    "base_branch": {
+      "title": "Base Branch",
+      "type": "string"
+    },
+    "build_tool": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Build Tool"
+    },
+    "config": {
+      "additionalProperties": true,
+      "title": "Config",
+      "type": "object"
+    },
+    "entry_stage": {
+      "$ref": "#/$defs/Stage"
+    },
+    "job_id": {
+      "title": "Job Id",
+      "type": "integer"
+    },
+    "kind": {
+      "default": "initial",
+      "title": "Kind",
+      "type": "string"
+    },
+    "previous": {
+      "default": "",
+      "title": "Previous",
+      "type": "string"
+    },
+    "repository_url": {
+      "title": "Repository Url",
+      "type": "string"
+    },
+    "request_text": {
+      "title": "Request Text",
+      "type": "string"
+    },
+    "run_branch": {
+      "title": "Run Branch",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "integer"
+    },
+    "stack": {
+      "default": "java",
+      "title": "Stack",
+      "type": "string"
+    },
+    "work_item_id": {
+      "title": "Work Item Id",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run_id",
+    "job_id",
+    "work_item_id",
+    "repository_url",
+    "base_branch",
+    "run_branch",
+    "request_text",
+    "entry_stage",
+    "config"
+  ],
+  "title": "JobSpec",
+  "type": "object"
+}

@@ -1,0 +1,190 @@
+{
+  "$defs": {
+    "Budgets": {
+      "properties": {
+        "max_tokens": {
+          "default": 2000000,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "Budgets",
+      "type": "object"
+    },
+    "CoverageConfig": {
+      "properties": {
+        "branches": {
+          "default": false,
+          "title": "Branches",
+          "type": "boolean"
+        },
+        "mode": {
+          "const": "diff",
+          "default": "diff",
+          "title": "Mode",
+          "type": "string"
+        },
+        "threshold": {
+          "default": 0.9,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Threshold",
+          "type": "number"
+        }
+      },
+      "title": "CoverageConfig",
+      "type": "object"
+    },
+    "OptionalGates": {
+      "properties": {
+        "approve_plan": {
+          "default": true,
+          "title": "Approve Plan",
+          "type": "boolean"
+        },
+        "approve_tests": {
+          "default": false,
+          "title": "Approve Tests",
+          "type": "boolean"
+        },
+        "triage": {
+          "default": false,
+          "title": "Triage",
+          "type": "boolean"
+        }
+      },
+      "title": "OptionalGates",
+      "type": "object"
+    },
+    "RetryCaps": {
+      "properties": {
+        "build": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Build",
+          "type": "integer"
+        },
+        "change_rounds": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Change Rounds",
+          "type": "integer"
+        },
+        "coverage": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Coverage",
+          "type": "integer"
+        },
+        "global": {
+          "default": 6,
+          "minimum": 0,
+          "title": "Global",
+          "type": "integer"
+        },
+        "plan": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Plan",
+          "type": "integer"
+        },
+        "review": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Review",
+          "type": "integer"
+        },
+        "sonar": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Sonar",
+          "type": "integer"
+        },
+        "style": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Style",
+          "type": "integer"
+        },
+        "tests": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Tests",
+          "type": "integer"
+        }
+      },
+      "title": "RetryCaps",
+      "type": "object"
+    },
+    "SonarConfig": {
+      "properties": {
+        "project_key": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_.:-]{1,400}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Key"
+        }
+      },
+      "title": "SonarConfig",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "budgets": {
+      "$ref": "#/$defs/Budgets"
+    },
+    "build_tool": {
+      "anyOf": [
+        {
+          "enum": [
+            "gradle",
+            "maven"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Build Tool"
+    },
+    "coverage": {
+      "$ref": "#/$defs/CoverageConfig"
+    },
+    "formatter": {
+      "default": "none",
+      "enum": [
+        "none",
+        "spotless"
+      ],
+      "title": "Formatter",
+      "type": "string"
+    },
+    "optional_gates": {
+      "$ref": "#/$defs/OptionalGates"
+    },
+    "retry_caps": {
+      "$ref": "#/$defs/RetryCaps"
+    },
+    "sonar": {
+      "$ref": "#/$defs/SonarConfig"
+    },
+    "stack": {
+      "const": "java",
+      "default": "java",
+      "title": "Stack",
+      "type": "string"
+    }
+  },
+  "title": "RepoConfig",
+  "type": "object"
+}

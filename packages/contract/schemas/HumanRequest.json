@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Decision": {
+      "enum": [
+        "approve",
+        "edit",
+        "request_changes",
+        "reject",
+        "abort",
+        "answer",
+        "retry",
+        "fix_by_hand",
+        "resume"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "RequestKind": {
+      "enum": [
+        "plan",
+        "tests",
+        "pre_pr",
+        "question",
+        "escalation",
+        "manual_fix"
+      ],
+      "title": "RequestKind",
+      "type": "string"
+    },
+    "Stage": {
+      "enum": [
+        "plan",
+        "tests",
+        "implement",
+        "build",
+        "style",
+        "coverage",
+        "review",
+        "sonar",
+        "pr"
+      ],
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "artifacts": {
+      "default": [],
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "checkpoint_sha": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Checkpoint Sha"
+    },
+    "choices": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Choices",
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/RequestKind"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/$defs/Decision"
+      },
+      "title": "Options",
+      "type": "array"
+    },
+    "question": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Question"
+    },
+    "stage": {
+      "$ref": "#/$defs/Stage"
+    },
+    "suggested_reentry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Stage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "stage",
+    "summary",
+    "options"
+  ],
+  "title": "HumanRequest",
+  "type": "object"
+}

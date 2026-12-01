@@ -1,0 +1,180 @@
+{
+  "$defs": {
+    "Decision": {
+      "enum": [
+        "approve",
+        "edit",
+        "request_changes",
+        "reject",
+        "abort",
+        "answer",
+        "retry",
+        "fix_by_hand",
+        "resume"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "HumanDecision": {
+      "properties": {
+        "actor": {
+          "default": "",
+          "title": "Actor",
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answer"
+        },
+        "comment": {
+          "default": "",
+          "title": "Comment",
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "inline_comments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InlineComment"
+          },
+          "title": "Inline Comments",
+          "type": "array"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan"
+        },
+        "reentry_stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "title": "HumanDecision",
+      "type": "object"
+    },
+    "InlineComment": {
+      "properties": {
+        "criterion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Criterion"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "InlineComment",
+      "type": "object"
+    },
+    "RequestStatus": {
+      "enum": [
+        "pending",
+        "decided",
+        "expired",
+        "cancelled"
+      ],
+      "title": "RequestStatus",
+      "type": "string"
+    },
+    "Stage": {
+      "enum": [
+        "plan",
+        "tests",
+        "implement",
+        "build",
+        "style",
+        "coverage",
+        "review",
+        "sonar",
+        "pr"
+      ],
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "decision": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HumanDecision"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "status": {
+      "$ref": "#/$defs/RequestStatus"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "HumanReply",
+  "type": "object"
+}
