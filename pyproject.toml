@@ -52,6 +52,7 @@ markers = [
     "java: needs a JDK 21 and network access to Maven Central and Gradle; runs only with SDLC_JAVA_TESTS=1",
     "llm: calls a real LLM (costs money); needs the SDLC_LLM_* settings; runs only with SDLC_LLM_TESTS=1",
     "sonar: scans on a real SonarQube server; needs the SDLC_SONAR_* settings; runs only with SDLC_SONAR_TESTS=1",
+    "docker: builds the worker image and runs containers (Docker CLI); runs only with SDLC_DOCKER_TESTS=1",
     "gitea: pushes and opens a PR on the dev Gitea (dev/gitea_setup.py); needs the SDLC_GIT_* settings; runs only with SDLC_GITEA_TESTS=1",
 ]
 filterwarnings = [

@@ -1,0 +1,17 @@
+.git
+.venv
+.env
+*.db
+.cache
+.superpowers
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+**/build
+**/.gradle
+web/node_modules
+web/.angular
+web/e2e/.work
+web/test-results
+web/playwright-report

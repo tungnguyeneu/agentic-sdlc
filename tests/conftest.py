@@ -74,6 +74,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         ("llm", "SDLC_LLM_TESTS", "the real-LLM tests"),
         ("sonar", "SDLC_SONAR_TESTS", "the tests against a real SonarQube server"),
         ("gitea", "SDLC_GITEA_TESTS", "the tests against the dev Gitea"),
+        ("docker", "SDLC_DOCKER_TESTS", "the Docker image and container tests"),
     ):
         if os.environ.get(variable) == "1":
             continue
