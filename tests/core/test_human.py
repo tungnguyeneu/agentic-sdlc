@@ -35,3 +35,9 @@ def test_required_approvals() -> None:
     assert required_approvals("autonomous", False) == frozenset()
     assert required_approvals("autonomous", True) == {RequestKind.TESTS}
     assert required_approvals("standard", True) == {RequestKind.PLAN, RequestKind.TESTS, RequestKind.PRE_PR}
+
+
+def test_required_approvals_without_plan() -> None:
+    assert required_approvals("supervised", False, approve_plan=False) == {RequestKind.TESTS, RequestKind.PRE_PR}
+    assert required_approvals("standard", False, approve_plan=False) == {RequestKind.PRE_PR}
+    assert required_approvals("autonomous", True, approve_plan=False) == {RequestKind.TESTS}

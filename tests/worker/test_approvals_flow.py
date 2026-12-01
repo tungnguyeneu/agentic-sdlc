@@ -112,6 +112,13 @@ def test_approve_tests_option_adds_tests_request(tmp_path: Path) -> None:
     assert _kinds(client) == [RequestKind.TESTS]
 
 
+def test_approve_plan_off_skips_the_plan_request(tmp_path: Path) -> None:
+    config = {"optional_gates": {"approve_plan": False}}
+    status, client, _, _ = _run(tmp_path, [approve()], autonomy="supervised", config=config)
+    assert status is RunStatus.DONE
+    assert _kinds(client) == [RequestKind.TESTS]
+
+
 def test_change_request_reenters_plan_and_reasks(tmp_path: Path) -> None:
     changes = HumanDecision(D.REQUEST_CHANGES, comment="split T-1", reentry_stage=Stage.PLAN, actor="me")
     recorder = Recorder(plans=[VALID, dict(VALID, title="Split plan")])

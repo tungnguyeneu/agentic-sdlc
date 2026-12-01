@@ -357,7 +357,12 @@ class _RunLoop:
         self.push_gate_base = last_pushed or self.base_sha
         self.human_paths: set[str] = set()
         self.human = human
-        self.required = required_approvals(job.autonomy, config.optional_gates.approve_tests) if human else frozenset()
+        gates = config.optional_gates
+        self.required = (
+            required_approvals(job.autonomy, gates.approve_tests, approve_plan=gates.approve_plan)
+            if human
+            else frozenset()
+        )
         self.approved: dict[RequestKind, str] = {}  # sha256 of the content each kind last approved
         self.change_rounds: Counter[RequestKind] = Counter()
         self.change_requests = 0

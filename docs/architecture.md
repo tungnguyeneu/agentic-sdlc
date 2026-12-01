@@ -273,7 +273,8 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 
   `request_changes` disappears from the options once that kind's rounds reach `retry_caps.change_rounds`. `reject`
   and `abort` end the run `CANCELLED`. Which approvals a run asks for follows the repository's autonomy level, plus
-  the tests approval when `optional_gates.approve_tests` is set. Questions and escalations are always asked.
+  the tests approval when `optional_gates.approve_tests` is set; `optional_gates.approve_plan: false` removes the plan
+  approval at every level. Questions and escalations are always asked.
 - **Escalation actions (M6):** retry adds a "Hint from a human" section to the re-entry stage's feedback and resets
   the gate-failure counters and the token count; fix_by_hand pushes the branch (pre-push gate), waits for
   `manual_fix`, then fetches the branch, requires it to descend from the pushed commit, fast-forwards, runs the
@@ -529,7 +530,7 @@ retry_caps: { plan: 3, tests: 3, build: 3, style: 3, coverage: 3, review: 3, son
 budgets: { max_tokens: 2000000, max_minutes: 120 }   # max_tokens enforced (ESCALATED); max_minutes later
 sonar: { project_key: my-service }   # default: the repository name; server URL, edition and token file are platform
                                      # settings (SDLC_SONAR_URL, SDLC_SONAR_EDITION, SDLC_SONAR_TOKEN_FILE)
-optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
+optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: false, triage: false }
 ```
 
 ## 14. Kubernetes readiness (design rules now, implementation later)
@@ -694,5 +695,7 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
   push); `info` also reaches a running agent between turns through `conversation.pause()` and `send_message`. The
   worker settles what it holds before it ends the run; the control plane rejects whatever is left when a run ends. Messages are untrusted text: they go
   into marked feedback sections or user messages, never into the system message.
+- 2026-12-01: `optional_gates.approve_plan` (default true) lets a repository skip the plan approval at any autonomy
+  level; tests and pre-PR approvals follow the level as before.
 - 2026-12-01 (M9): idle worker reuse (`SDLC_WORKER_IDLE_S`, off by default) is for in-process workers only; a worker
   container runs one run, because it mounts only that run's directory.

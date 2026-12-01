@@ -21,6 +21,7 @@ export interface ConfigForm {
   sonarKey: string;
   triage: boolean;
   approveTests: boolean;
+  approvePlan: boolean;
 }
 
 type Obj = Record<string, unknown>;
@@ -62,6 +63,7 @@ export function toForm(config: Obj): ConfigForm {
     sonarKey: typeof key === 'string' ? key : '',
     triage: gates['triage'] === true,
     approveTests: gates['approve_tests'] === true,
+    approvePlan: gates['approve_plan'] !== false,
   };
 }
 
@@ -79,6 +81,11 @@ export function toConfig(form: ConfigForm, base: Obj): Obj {
     retry_caps: { ...section(base, 'retry_caps'), ...form.retryCaps },
     budgets: { ...section(base, 'budgets'), max_tokens: form.maxTokens },
     sonar,
-    optional_gates: { ...section(base, 'optional_gates'), triage: form.triage, approve_tests: form.approveTests },
+    optional_gates: {
+      ...section(base, 'optional_gates'),
+      triage: form.triage,
+      approve_tests: form.approveTests,
+      approve_plan: form.approvePlan,
+    },
   };
 }

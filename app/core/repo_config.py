@@ -57,6 +57,7 @@ class OptionalGates(BaseModel):
 
     triage: bool = False  # classify failed build gates with an LLM call (architecture §3)
     approve_tests: bool = False  # ask a human to approve the tests whatever the autonomy level
+    approve_plan: bool = True  # false: no plan approval at any autonomy level (tests and pre-PR are unchanged)
 
 
 def default_project_key(repository_url: str) -> str:

@@ -17,7 +17,7 @@ describe('config form', () => {
       change_rounds: 3,
     });
     expect(form.maxTokens).toBe(2_000_000);
-    expect([form.triage, form.approveTests, form.sonarKey]).toEqual([false, false, '']);
+    expect([form.triage, form.approveTests, form.approvePlan, form.sonarKey]).toEqual([false, false, true, '']);
   });
 
   it('keeps keys the form does not edit', () => {
@@ -35,7 +35,7 @@ describe('config form', () => {
       retry_caps: { plan: 1, tests: 2, build: 3, style: 4, coverage: 5, review: 6, sonar: 7, global: 8, change_rounds: 2 },
       budgets: { max_tokens: 500000 },
       sonar: { project_key: 'sample' },
-      optional_gates: { triage: true, approve_tests: true },
+      optional_gates: { triage: true, approve_tests: true, approve_plan: false },
     };
     expect(toConfig(toForm(full), full)).toEqual(full);
   });

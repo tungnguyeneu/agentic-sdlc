@@ -43,6 +43,8 @@ import { ConfigForm, RETRY_CAP_KEYS, toConfig, toForm } from './config-form';
         <p-checkbox inputId="triage" name="triage" [binary]="true" [(ngModel)]="form.triage" />
         <label for="approveTests">Always approve tests</label>
         <p-checkbox inputId="approveTests" name="approveTests" [binary]="true" [(ngModel)]="form.approveTests" />
+        <label for="approvePlan">Approve the plan</label>
+        <p-checkbox inputId="approvePlan" name="approvePlan" [binary]="true" [(ngModel)]="form.approvePlan" />
         <span class="wide">
           <h3>Advanced (JSON)</h3>
           <p class="muted">Every key of the config; the fields above are written into it on save.</p>

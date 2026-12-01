@@ -66,3 +66,8 @@ def test_repo_config_sonar_and_triage() -> None:
     for bad in ("a b", "123", ""):
         with pytest.raises(InvalidRepoConfig):
             load_repo_config({"sonar": {"project_key": bad}})
+
+
+def test_approve_plan_defaults_on() -> None:
+    assert load_repo_config({}).optional_gates.approve_plan is True
+    assert load_repo_config({"optional_gates": {"approve_plan": False}}).optional_gates.approve_plan is False

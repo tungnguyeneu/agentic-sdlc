@@ -111,7 +111,12 @@ def allowed_reentry(kind: RequestKind, decision: Decision, stage: Stage) -> tupl
     return ()
 
 
-def required_approvals(autonomy: str, approve_tests: bool) -> frozenset[RequestKind]:
-    """The approvals a run asks for (architecture §6). Unknown levels are treated as `supervised`."""
+def required_approvals(autonomy: str, approve_tests: bool, *, approve_plan: bool = True) -> frozenset[RequestKind]:
+    """The approvals a run asks for (architecture §6). Unknown levels are treated as `supervised`.
+    `approve_tests` adds the tests approval; `approve_plan=False` removes the plan approval."""
     kinds = _APPROVAL_KINDS.get(autonomy, _APPROVAL_KINDS["supervised"])
-    return kinds | {RequestKind.TESTS} if approve_tests else kinds
+    if approve_tests:
+        kinds = kinds | {RequestKind.TESTS}
+    if not approve_plan:
+        kinds = kinds - {RequestKind.PLAN}
+    return kinds
