@@ -100,3 +100,27 @@ def test_write_askpass_location(tmp_path: Path) -> None:
     script = write_askpass(tmp_path)
     assert script == tmp_path / "askpass.sh"
     assert script.read_text().startswith("#!/bin/sh")
+
+
+def test_clone_and_fetch_use_askpass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A private repository is cloned and fetched with the token from a file, never in the URL or the git config."""
+    url = make_remote(tmp_path / "remote", SAMPLE_FILES)
+    token_file = tmp_path / "secrets" / "git-token"
+    token_file.parent.mkdir()
+    token_file.write_text(TOKEN + "\n")
+    calls: list[tuple[Sequence[str], Mapping[str, str] | None]] = []
+    real = git_module.git
+
+    def spy(args: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((list(args), kwargs.get("extra_env")))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(git_module, "git", spy)
+    ws = GitWorkspace(tmp_path / "repo", tmp_path / "state", author_name="sdlc-bot", author_email="sdlc-bot@localhost")
+    ws.clone(url, "main", username="sdlc-bot", token_file=token_file)
+    ws.fetch(url, "main", username="sdlc-bot", token_file=token_file)
+    for verb in ("clone", "fetch"):
+        (args, env), *_ = [(a, e) for a, e in calls if verb in a]
+        assert env is not None and env["SDLC_GIT_TOKEN_FILE"] == str(token_file)
+        assert all(TOKEN not in a for a in args)
+    assert TOKEN not in (ws.root / ".git" / "config").read_text()

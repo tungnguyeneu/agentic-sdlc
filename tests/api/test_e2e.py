@@ -1,6 +1,8 @@
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,35 +13,89 @@ from app.core.settings import Settings
 from app.db.models import AuditEvent
 from app.db.session import make_engine, make_session_factory, session_scope
 from tests.launcher.helpers import remote_url
+from tests.workspace.gitrepo import run_git
+
+TERMINAL = ("DONE", "FAILED", "CANCELLED", "INTERRUPTED", "PARKED", "ESCALATED")
+
+
+def _wait(
+    client: TestClient, run_id: int, done: Callable[[dict[str, Any]], bool], timeout_s: float = 20
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    body: dict[str, Any] = client.get(f"/api/runs/{run_id}").json()
+    while not done(body) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        body = client.get(f"/api/runs/{run_id}").json()
+    assert done(body), body
+    return body
+
+
+def _next_approval(client: TestClient, run_id: int, seen: set[int]) -> dict[str, Any]:
+    body = _wait(client, run_id, lambda b: b["pending_approval_id"] not in (None, *seen) or b["status"] in TERMINAL)
+    assert body["status"] == "AWAITING_APPROVAL", body
+    seen.add(body["pending_approval_id"])
+    approval: dict[str, Any] = client.get(f"/api/approvals/{body['pending_approval_id']}").json()
+    return approval
+
+
+def _decide(client: TestClient, approval: dict[str, Any], **decision: Any) -> None:
+    r = client.post(f"/api/approvals/{approval['id']}/decision", json=decision)
+    assert r.status_code == 200, r.text
 
 
 def _run_to_done(url: str, tmp: Path) -> None:
+    """Supervised: the run waits at the plan, takes a change request, then the tests and pre-PR approvals, pushes the
+    branch and ends DONE (no Git API token: no PR is opened)."""
     settings = Settings(_env_file=None, database_url=url, dispatch_interval_s=0.05, work_dir=tmp / "work")
+    remote = remote_url(tmp)
     with TestClient(create_app(settings)) as client:
-        repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp)}).json()
+        repo = client.post("/api/repositories", json={"name": "sample", "url": remote}).json()
         run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
-        deadline = time.monotonic() + 10
-        body = run
-        while body["status"] != "DONE" and time.monotonic() < deadline:
-            time.sleep(0.05)
-            body = client.get(f"/api/runs/{run['id']}").json()
+        seen: set[int] = set()
+        plan = _next_approval(client, run["id"], seen)
+        assert plan["kind"] == "plan" and plan["allowed_reentry"] == {"request_changes": ["plan"]}
+        _decide(client, plan, decision="request_changes", reentry_stage="plan", comment="again")
+        kinds = []
+        for _ in range(3):
+            approval = _next_approval(client, run["id"], seen)
+            kinds.append(approval["kind"])
+            _decide(client, approval, decision="approve")
+        assert kinds == ["plan", "tests", "pre_pr"]
+        body = _wait(client, run["id"], lambda b: b["status"] in TERMINAL)
+        artifacts = {a["name"] for a in client.get(f"/api/runs/{run['id']}/artifacts").json()}
     assert body["status"] == "DONE", body
-    assert len(body["stages"]) == 9
+    assert [s["stage"] for s in body["stages"]].count("plan") == 2
     assert {s["status"] for s in body["stages"]} == {"passed"}
     assert all(re.fullmatch(r"[0-9a-f]{40}", s["checkpoint_sha"] or "") for s in body["stages"])
-    assert body["started_at"] is not None
-    assert body["ended_at"] is not None
+    assert body["stages"][-1]["summary"].startswith("pr: pushed")
+    assert {"change-request-1.md", "tests.diff", "diff.patch", "pr.md"} <= artifacts
+    pushed = run_git(["--git-dir", remote.removeprefix("file://"), "rev-parse", "agent/wi-1"], tmp)
+    assert pushed == body["stages"][-1]["checkpoint_sha"]
 
     engine = make_engine(url)
     try:
         with session_scope(make_session_factory(engine)) as s:
-            events = list(
-                s.scalars(select(AuditEvent).where(AuditEvent.target == f"run:{run['id']}").order_by(AuditEvent.id))
-            )
-            assert [e.action for e in events] == ["run.created", "run.transition", "run.transition"]
-            assert [e.payload.get("to") for e in events[1:]] == ["RUNNING", "DONE"]
+            actions = [e.action for e in s.scalars(select(AuditEvent).order_by(AuditEvent.id))]
+            assert actions.count("approval.requested") == 4 and actions.count("approval.decided") == 4
     finally:
         engine.dispose()
+
+
+def test_pending_run_parks_after_expiry(sqlite_url: str, tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=sqlite_url,
+        dispatch_interval_s=0.05,
+        work_dir=tmp_path / "work",
+        approval_expiry_h=0.0001,  # 0.36 s
+    )
+    with TestClient(create_app(settings)) as client:
+        repo = client.post("/api/repositories", json={"name": "sample", "url": remote_url(tmp_path)}).json()
+        run = client.post("/api/runs", json={"repository_id": repo["id"], "request_text": "add x"}).json()
+        body = _wait(client, run["id"], lambda b: b["status"] == "PARKED")
+        approvals = client.get("/api/approvals", params={"run_id": run["id"]}).json()
+    assert body["error"] == f"approval {approvals[0]['id']} expired"
+    assert approvals[0]["status"] == "expired"
 
 
 def test_run_goes_to_done_through_dispatcher(sqlite_url: str, tmp_path: Path) -> None:

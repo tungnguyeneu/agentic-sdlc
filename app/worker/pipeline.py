@@ -835,7 +835,8 @@ def run_worker(
         if pack is not None and job.stack != pack.name:
             raise ValueError(f"stack {job.stack!r} is not supported by this worker ({pack.name})")
         ws = workspace_factory(job)
-        ws.clone(job.repository_url, job.base_branch)
+        username, token_file = (publisher.username, publisher.token_file) if publisher else (None, None)
+        ws.clone(job.repository_url, job.base_branch, username=username, token_file=token_file)
         ws.create_branch(job.run_branch)
         loop = _RunLoop(
             run_id,

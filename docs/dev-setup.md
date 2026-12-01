@@ -189,6 +189,19 @@ diff gate fails the run at the first gate.
 Worker (dev): started in-process by `InProcessLauncher` when a run is created, or by hand:
 `uv run python -m app.worker.main --run-id <id>`.
 
+Approvals (M6, until the M7 UI): a run with `autonomy_level` `supervised` (the default) waits at the plan, the tests
+and before the push. Find what waits, look at it, decide:
+```bash
+curl -s 'localhost:8100/api/approvals?status=pending'
+curl -s localhost:8100/api/runs/1/artifacts/plan.json
+curl -s -X POST localhost:8100/api/approvals/1/decision -H 'content-type: application/json' \
+  -d '{"decision":"request_changes","reentry_stage":"plan","comment":"split T-1"}'
+curl -s -X POST localhost:8100/api/approvals/2/decision -H 'content-type: application/json' -d '{"decision":"approve"}'
+```
+Each request lists its `options` and, per option, the `allowed_reentry` stages. After the pre-PR approval the worker
+pushes `agent/wi-<n>` and the control plane opens the PR on Gitea (`pr_url` on the run). Pending requests park the
+run after `SDLC_APPROVAL_EXPIRY_H` hours.
+
 ## 6. Testing by milestone
 
 | Milestone | What to test | Needs |
@@ -198,7 +211,7 @@ Worker (dev): started in-process by `InProcessLauncher` when a run is created, o
 | M3 | gates on the sample repo: `main` green, a broken branch red with correct `feedback-N.md` (`SDLC_JAVA_TESTS=1 uv run pytest -m java`) | JDK 21, network (§1) |
 | M4 | spec → feature implemented on the sample repo, gates green | LLM key |
 | M5 | review agent + Sonar gate (no open issues on changed lines) | `sonarqube` |
-| M6 | plan approval, change request, push to `agent/*`, PR in Gitea | `gitea` |
+| M6 | plan approval, change request, push to `agent/*`, PR in Gitea (`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`) | `gitea`, `dev/gitea_setup.py` |
 | M7 | the M6 scenario driven from the browser | browser on `127.0.0.1:8100` |
 | M8 | same run with the worker in a container, secrets as files | `worker-java` image, egress proxy |
 | M9 | follow-up job and mailbox message on the same PR | as M8 |

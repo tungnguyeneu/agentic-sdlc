@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.runs import RunService
 from app.core.settings import Settings
 from app.core.states import InvalidTransition, RunStatus
-from app.db.models import Artifact
+from app.db.models import ApprovalRequest, Artifact
 from app.db.session import session_scope
 from app.launcher.inprocess import InProcessLauncher, default_worker_fn, run_inline
 from app.launcher.inprocess_client import InProcessControlPlaneClient
@@ -116,13 +116,29 @@ def test_escalated_run_state(session_factory: sessionmaker[Session], tmp_path: P
 
 
 def test_default_worker_runs_real_gates(session_factory: sessionmaker[Session], tmp_path: Path) -> None:
-    """Without gradlew the build gate fails until the retry cap escalates the run."""
-    rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES))
+    """Without gradlew the build gate fails until the retry cap escalates the run; the worker waits for a human,
+    who aborts it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.core.approvals import ApprovalService
+    from app.core.human import Decision, HumanDecision, RequestStatus
+
+    rid = queue_run(session_factory, make_remote(tmp_path / "remote", SAMPLE_FILES), autonomy="autonomous")
     settings = Settings(_env_file=None, work_dir=tmp_path / "work")
-    status = run_inline(rid, session_factory, default_worker_fn(settings), artifact_dir=tmp_path / "work" / "artifacts")
-    assert status is RunStatus.ESCALATED
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(
+            run_inline, rid, session_factory, default_worker_fn(settings), artifact_dir=tmp_path / "work" / "artifacts"
+        )
+        pending = _wait_for_pending(session_factory, rid)
+        with session_scope(session_factory) as s:
+            assert (pending.kind, pending.payload["summary"]) == ("escalation", "build wrapper missing: gradlew")
+            ApprovalService(s).decide(pending.id, HumanDecision(Decision.ABORT), actor="me")
+        status = future.result(timeout=30)
+    assert status is RunStatus.CANCELLED
     run = load(session_factory, rid)
-    assert run.error == "build wrapper missing: gradlew"
+    assert run.error == "abort by me"
+    with session_scope(session_factory) as s:
+        assert ApprovalService(s).list(RequestStatus.PENDING, rid, 10) == []
     builds = [r for r in run.stage_results if r.stage == "build"]
     assert [r.status for r in builds] == ["failed"] * 4
     feedback = sorted(p.name for p in (tmp_path / "work" / "artifacts" / str(rid)).iterdir())
@@ -234,3 +250,20 @@ def test_inprocess_open_pr_host_check_and_record(session_factory: sessionmaker[S
         RunService(s).get_run(off_host).job.work_item.repository.url = "http://localhost:30000/sdlc/r.git"
     with pytest.raises(ScmError):
         sneaky.open_pr(off_host, title="t", body="b")
+
+
+def _wait_for_pending(factory: sessionmaker[Session], run_id: int, timeout_s: float = 30) -> "ApprovalRequest":
+    import time
+
+    from app.core.approvals import ApprovalService
+    from app.core.human import RequestStatus
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with session_scope(factory) as s:
+            rows = ApprovalService(s).list(RequestStatus.PENDING, run_id, 1)
+            if rows:
+                s.expunge(rows[0])
+                return rows[0]
+        time.sleep(0.05)
+    raise AssertionError(f"no pending request for run {run_id}")

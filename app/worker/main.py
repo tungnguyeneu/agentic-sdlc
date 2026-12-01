@@ -10,7 +10,7 @@ import logging
 from app.core.settings import get_settings
 from app.core.states import RunStatus
 from app.db.session import make_engine, make_session_factory
-from app.launcher.inprocess import default_worker_fn, run_inline
+from app.launcher.inprocess import client_factory, default_worker_fn, run_inline
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -21,11 +21,14 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     engine = make_engine(settings.database_url)
     try:
+        session_factory = make_session_factory(engine)
+        artifact_dir = settings.work_dir / "artifacts"
         status = run_inline(
             args.run_id,
-            make_session_factory(engine),
+            session_factory,
             default_worker_fn(settings),
-            artifact_dir=settings.work_dir / "artifacts",
+            artifact_dir=artifact_dir,
+            make_client=client_factory(settings, session_factory, artifact_dir),
         )
     finally:
         engine.dispose()

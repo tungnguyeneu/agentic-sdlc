@@ -68,11 +68,12 @@ JAVA_TESTS_CACHE = REPO_ROOT / ".cache" / "java-tests"
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Slow or costly tests are opt-in: Java with SDLC_JAVA_TESTS=1, real LLM with SDLC_LLM_TESTS=1, a real Sonar
-    server with SDLC_SONAR_TESTS=1."""
+    server with SDLC_SONAR_TESTS=1, the dev Gitea with SDLC_GITEA_TESTS=1."""
     for marker, variable, what in (
         ("java", "SDLC_JAVA_TESTS", "the Java end-to-end tests"),
         ("llm", "SDLC_LLM_TESTS", "the real-LLM tests"),
         ("sonar", "SDLC_SONAR_TESTS", "the tests against a real SonarQube server"),
+        ("gitea", "SDLC_GITEA_TESTS", "the tests against the dev Gitea"),
     ):
         if os.environ.get(variable) == "1":
             continue

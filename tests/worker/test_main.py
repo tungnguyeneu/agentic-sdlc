@@ -22,10 +22,11 @@ def test_main_runs_queued_run(
 ) -> None:
     monkeypatch.setenv("SDLC_DATABASE_URL", sqlite_url)
     monkeypatch.setenv("SDLC_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("SDLC_GIT_API_TOKEN_FILE", "")  # a file:// remote: no PR to open
     engine = make_engine(sqlite_url)
     factory = make_session_factory(engine)
     try:
-        rid = queue_run(factory, remote_url(tmp_path))
+        rid = queue_run(factory, remote_url(tmp_path), autonomy="autonomous")  # nobody answers approvals here
         assert main(["--run-id", str(rid)]) == 0
         assert load(factory, rid).status == RunStatus.DONE
     finally:

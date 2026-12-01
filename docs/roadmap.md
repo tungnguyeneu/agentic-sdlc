@@ -83,6 +83,11 @@ Done when: a full run reaches "ready for PR" with review and Sonar green.
 
 Done when: a run pauses at plan, a change request re-runs planning, approval continues to a real PR.
 
+Status (2026-12-01): built and proven by automated tests, including one against the dev Gitea
+(`SDLC_GITEA_TESTS=1 uv run pytest -m gitea`: change request, approvals through the public API, real PR). The
+human-driven run is done by the user later. Deferred: the PR-writer agent (the PR text is a template), notifications
+(email/webhook), Maven-specific human-commit checks.
+
 ## M7 — Web UI (Angular)
 - Angular app in `web/`, built with Angular CLI and served as static files by the control plane.
 - Runs list, run page (stage timeline, live logs via SSE wrapped in an RxJS Observable, gate results, coverage, Sonar issues).

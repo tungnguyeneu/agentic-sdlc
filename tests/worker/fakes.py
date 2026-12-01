@@ -108,7 +108,7 @@ class FakeWorkspace:
     def state_dir(self) -> Path:
         return self._root.parent / "state"
 
-    def clone(self, url: str, base_branch: str) -> str:
+    def clone(self, url: str, base_branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         self._root.mkdir(parents=True, exist_ok=True)
         return self.head()
 

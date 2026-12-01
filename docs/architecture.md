@@ -256,7 +256,30 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 | Retry cap / budget hit | Escalation | hint + retry, fix by hand + resume, abort |
 | Before push and PR creation | Mandatory | approve, request changes, abort |
 
-- States: `AWAITING_APPROVAL`, `AWAITING_INPUT`, `ESCALATED`. Waits go through `wait_for_human(request_id)`.
+- States: `AWAITING_APPROVAL`, `AWAITING_INPUT`, `ESCALATED`. Waits go through `wait_for_human()`.
+- **Request kinds (M6)** — one `approval_request` row per wait; the decision must be one of the options the worker
+  offered (the API answers 422 otherwise, 409 when the request is no longer pending):
+
+  | Kind | Run state | Options |
+  |---|---|---|
+  | `plan` | `AWAITING_APPROVAL` | approve, edit (full plan, validated), request_changes, reject |
+  | `tests` | `AWAITING_APPROVAL` | approve, request_changes |
+  | `pre_pr` | `AWAITING_APPROVAL` | approve, request_changes, abort |
+  | `question` | `AWAITING_INPUT` | answer, abort |
+  | `escalation` | `ESCALATED` | retry (with a hint), fix_by_hand (needs a push publisher), abort |
+  | `manual_fix` | `ESCALATED` | resume, abort |
+
+  `request_changes` disappears from the options once that kind's rounds reach `retry_caps.change_rounds`. `reject`
+  and `abort` end the run `CANCELLED`. Which approvals a run asks for follows the repository's autonomy level, plus
+  the tests approval when `optional_gates.approve_tests` is set. Questions and escalations are always asked.
+- **Escalation actions (M6):** retry adds a "Hint from a human" section to the re-entry stage's feedback and resets
+  the gate-failure counters and the token count; fix_by_hand pushes the branch (pre-push gate), waits for
+  `manual_fix`, then fetches the branch, requires it to descend from the pushed commit, fast-forwards, runs the
+  diff gate on the human's changes (everything allowed except protected paths, no symlinks out) and protects the
+  changed files from the agents for the rest of the run.
+- **Questions (M6):** the planner, test writer and implementer have an `ask_human` tool; the stage stops, the human
+  answers, and the stage runs again with the answer in its feedback (at most 3 questions per stage; not a gate
+  failure).
 - **Change requests** carry a comment plus optional inline comments (file/line or acceptance criterion), written to `feedback.md`.
   Re-entry stage (human picks, default suggested):
 
@@ -291,14 +314,17 @@ CI does not block merges on Sonar, but the platform holds AI-written code to a c
 
 ## 8. Data model (control plane only)
 - `repository` (url, build_tool, config, autonomy_level)
-- `work_item` (repository_id, base_branch, branch, pr_id, status) — `base_branch`: the branch the run starts from
+- `work_item` (repository_id, base_branch, branch, pr_id, pr_url, status) — `base_branch`: the branch the run starts from
 - `job` (work_item_id, kind, request_text, entry_stage, status, budgets)
 - `run` (job_id, status, current_stage, worker_token_hash, heartbeat_at) — one execution of a job
 - `stage_result` (run_id, stage, attempt, status, checkpoint_sha, summary, started_at, ended_at)
 - `gate_result` (stage_result_id, gate, passed, summary, report_ref)
 - `artifact` (run_id, name, version, storage_ref, sha256)
-- `approval_request` (id, run_id, stage, kind, payload_ref, status, requested_at, expires_at, decided_by, decided_at,
-  decision, comment, reentry_stage)
+- `approval_request` (id, run_id, stage, kind, status `pending|decided|expired|cancelled`, payload JSON (summary,
+  options, artifacts as name+version, checkpoint_sha, suggested_reentry, question, choices), requested_at,
+  expires_at, decided_by, decided_at, decision, comment, reentry_stage, decision_data JSON (inline comments, edited
+  plan, answer)) — the decision's audit event records the artifacts' sha256 and the checkpoint SHA
+- `artifact` versions: `max(version) + 1` per name; v1 at `<artifact_dir>/<run>/<name>`, vN at `<run>/v<N>/<name>`
 - `message` (work_item_id, run_id, type, body, sender, status, created_at, applied_at)
 - `log_line` (run_id, stage, ts, level, text) — or object storage later
 - `audit_event` (actor, action, target, payload, ts)
@@ -321,11 +347,18 @@ Authenticated by a short-lived run-scoped token, read from a secret file.
 - Worker code pushes the run branch directly to the Git host with the repo-scoped write token (§12.2).
 - Worker code runs the Sonar scan and reads issues from the SonarQube Web API (§5.1), with a token read from a file.
 - `ControlPlaneClient` has an in-process implementation (dev) and an HTTP implementation (Docker/K8s).
+- M6 client calls: `request_human(run_id, request) -> id` (the approvals POST), `human_reply(run_id, id, wait_s)`
+  (the inbox long-poll; in-process it polls the database every 0.5 s) and `open_pr(run_id, title, body) -> url`
+  (the PR call; refused for a repository outside `SDLC_GIT_BASE_URL`, no PR while no API token file is set).
+- Public API (no login in V1): `GET /api/approvals?status=&run_id=`, `GET /api/approvals/{id}`,
+  `POST /api/approvals/{id}/decision`, `GET /api/runs/{id}/artifacts`, `GET /api/runs/{id}/artifacts/{name}?version=`
+  (plain text with `nosniff`, read only from inside the artifact directory).
 
 ## 10. Run state machine
 `QUEUED → RUNNING(stage) → [AWAITING_APPROVAL | AWAITING_INPUT] → RUNNING → … → PR_OPEN → DONE`
 Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANCELLED`, `INTERRUPTED`
-(control plane restart or lost heartbeat; an `ESCALATED` run has no worker and is never swept to `INTERRUPTED`).
+(control plane restart or lost heartbeat). Since M6 an `ESCALATED` run has a live worker waiting for the human, so
+the sweeps treat it like the other waiting states; `ESCALATED → PARKED` when its request expires.
 
 ## 11. Workspace, checkpoints, pauses
 - V1: one repository per run in `/workspace`. Worker code (never the agent) runs git for checkpoints and pushes,
@@ -334,7 +367,10 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
 - **After each stage:** worker code makes a local checkpoint commit and records its SHA via the API.
   The path allowlist / protected-files gate runs on `git diff <last checkpoint>..HEAD`. If the agent rewrote history
   (the last checkpoint is no longer an ancestor of `HEAD`), the stage fails and restarts from the checkpoint.
-- Squash before push.
+- **Pushes (M6):** worker code pushes `agent/wi-<n>` only after the pre-PR approval (or at once in `autonomous`
+  mode) and when the human picks fix_by_hand. Each push squashes the commits since the last push (or the run base)
+  into one, so the remote history only grows and no push needs `--force`. The pre-push gate checks everything since
+  the run base. A change request never resets the workspace behind the last pushed commit.
 - Mid-stage crash: `git reset --hard <checkpoint> && git clean -fdx`, restart the stage.
 - Build caches: one Gradle/Maven (or pip/npm) cache volume **per repository**.
   A cache shared across repositories would let one run poison another's builds.
@@ -370,7 +406,12 @@ Side states: `ESCALATED`, `PAUSED`, `PARKED` (approval timeout), `FAILED`, `CANC
 - **Push:** worker code pushes the squashed run branch with a repo-scoped token supplied through `GIT_ASKPASS` at push
   time only. The control plane creates the PR with its own API token.
 - **Pre-push gate:** path allowlist and protected files; no changes to CI files, `.gitattributes`, `.gitmodules`;
-  no symlinks pointing outside the repository; secret scan (patterns + exact secret values).
+  no symlinks pointing outside the repository; secret scan (patterns + exact secret values). The exact values are
+  the contents of every configured secret file: `SDLC_LLM_API_KEY_FILE`, `SDLC_SONAR_TOKEN_FILE`,
+  `SDLC_GIT_TOKEN_FILE` and `SDLC_GIT_API_TOKEN_FILE` (missing files are skipped). `.sdlc/plan.json` is pushed on
+  purpose. Findings name the pattern or the secret's index, never its value.
+- Git tokens are files too: `SDLC_GIT_TOKEN_FILE` (the bot's push token, also used to clone and fetch private
+  repositories) and `SDLC_GIT_API_TOKEN_FILE` (control plane, PR creation). `dev/gitea_setup.py` creates both.
 - Log batches are also scanned for exact secret values before they leave the worker.
 
 ### 12.3 Container hardening
@@ -545,3 +586,20 @@ optional_gates: { approve_tests: false, mutation_testing: false, triage: false }
   stage errors; new suppressions and build-file Sonar settings on changed lines fail the Sonar gate (patterns from the
   stack pack); the CE task must belong to the configured project; the Sonar lock is keyed on server URL + project key.
   `.sdlc/plan.json` is protected after the Plan stage (core rule), and Review fails when there is no valid plan.
+- 2026-12-01 (M6): one request mechanism for every human wait: an `approval_request` row plus `wait_for_human()`.
+  Six kinds (plan, tests, pre_pr, question, escalation, manual_fix), each with the options the worker offers; the
+  control plane and the worker both check a decision against them. Autonomy levels pick the approvals.
+- 2026-12-01 (M6): requests expire after `SDLC_APPROVAL_EXPIRY_H` (default 24) and the run is `PARKED`. `ESCALATED`
+  now has a live waiting worker, so the recovery sweeps interrupt it when its worker is gone; supersedes the M3
+  review decision that left `ESCALATED` runs alone.
+- 2026-12-01 (M6): worker code pushes only after the pre-PR approval (or in `autonomous` mode) and on fix_by_hand;
+  each push squashes since the last push, so no push needs `--force`; resets never go behind the last push. The
+  pre-push gate scans for every configured secret file's value. `.sdlc/plan.json` is part of the PR.
+- 2026-12-01 (M6): the PR text is a code template (request, acceptance criteria, gate summaries, review summary,
+  build files, hotspot artifacts); the PR-writer agent of §3 is deferred. The PR stage is pipeline code: render,
+  approve, push, `open_pr`, DONE.
+- 2026-12-01 (M6): escalation actions: retry with a human hint (counters and tokens reset), fix by hand on the
+  pushed branch (fetched, must descend from the push, diff-gated, the changed files then protected from agents),
+  abort. Triage suggests the re-entry stage (`test_bug` tests, `spec_ambiguity` plan, `env_issue` build).
+- 2026-12-01 (M6): agents ask through an `ask_human` tool (planner, test writer, implementer); the stage re-runs with
+  the answer in its feedback, at most 3 questions per stage; without a human loop a question fails the stage.

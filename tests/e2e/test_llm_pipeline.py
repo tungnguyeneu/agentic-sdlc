@@ -40,7 +40,7 @@ def test_feature_from_spec(tmp_path: Path, java_build_cache: Path) -> None:
     shared = repo_cache_dir(settings.work_dir, url)
     shared.parent.mkdir(parents=True)
     shared.symlink_to(java_build_cache, target_is_directory=True)
-    client = RecordingClient(repository_url=url)
+    client = RecordingClient(repository_url=url, autonomy="autonomous")  # no approvals; escalations still ask
     client.job = replace(client.job, request_text=REQUEST, config={"sonar": {"project_key": "sdlc-e2e-llm"}})
 
     status = default_worker_fn(settings)(1, client)
@@ -63,3 +63,4 @@ def test_feature_from_spec(tmp_path: Path, java_build_cache: Path) -> None:
     assert all((final[s].input_tokens or 0) > 0 for s in (Stage.PLAN, Stage.TESTS, Stage.IMPLEMENT, Stage.REVIEW))
     assert (final[Stage.SONAR].summary or "").startswith("sonar: 0 issue(s)"), final[Stage.SONAR].summary
     assert any(a[1].startswith("review-") for a in client.names("put_artifact"))
+    assert (final[Stage.PR].summary or "").startswith("pr: pushed"), final[Stage.PR].summary

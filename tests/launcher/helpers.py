@@ -50,11 +50,11 @@ def real_worker(tmp: Path) -> WorkerFn:
     return functools.partial(run_worker, workspace_factory=factory)
 
 
-def queue_run(factory: sessionmaker[Session], url: str = "file:///r.git") -> int:
+def queue_run(factory: sessionmaker[Session], url: str = "file:///r.git", *, autonomy: str = "supervised") -> int:
     with session_scope(factory) as s:
         svc = RunService(s)
         repo = svc.create_repository(
-            name="r", url=url, stack="java", build_tool=None, autonomy_level="supervised", config={}, actor="me"
+            name="r", url=url, stack="java", build_tool=None, autonomy_level=autonomy, config={}, actor="me"
         )
         return svc.create_run(repository_id=repo.id, base_branch="main", request_text="x", actor="me").id
 

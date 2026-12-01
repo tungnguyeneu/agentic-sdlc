@@ -93,7 +93,7 @@ class GitWorkspace:
     def fast_forward(self, sha: str) -> None:
         self._git("merge", "--quiet", "--ff-only", "--no-edit", sha)
 
-    def clone(self, url: str, base_branch: str) -> str:
+    def clone(self, url: str, base_branch: str, *, username: str | None = None, token_file: Path | None = None) -> str:
         validate_repo_url(url)
         validate_branch_name(base_branch)
         self._state.mkdir(parents=True, exist_ok=True)
@@ -102,6 +102,7 @@ class GitWorkspace:
             ["clone", "--quiet", "--no-recurse-submodules", "--branch", base_branch, "--", url, str(self._root)],
             cwd=self._root.parent,
             home=self._state,
+            extra_env=self._askpass_env(username, token_file),
         )
         return self.head()
 
