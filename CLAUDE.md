@@ -17,8 +17,9 @@ Read before any work:
 - Agent engine: OpenHands Software Agent SDK (`openhands-sdk`, `openhands-tools`, MIT), used as a library inside the
   worker, with `LocalWorkspace`, always behind `sdlc_worker/agents/base.py::AgentRunner`. The Claude Agent SDK is not allowed.
 - LLM: any provider the OpenHands SDK supports, configured only through settings (model name, base URL, key).
-- Frontend: Angular 22, PrimeNG (Aura theme), standalone components, signals + RxJS, Angular CLI, Monaco diff
-  editor for diffs (loaded with `ngx-monaco-editor-v2`), Vitest unit tests, Playwright UI tests — in `web/`.
+- Frontend: Angular 22, PrimeNG 21.1.10 (Aura theme; the last MIT release, pinned: architecture decision log),
+  standalone components, signals + RxJS, Angular CLI, Monaco diff editor for diffs (loaded with `ngx-monaco-editor-v2`),
+  Vitest unit tests, Playwright UI tests — in `web/`.
   Untrusted text (requests, comments, logs, artifacts) is rendered only by text interpolation, never as HTML.
 - V1 runs in a dev VM with Docker, single user, **no login**. Keep the control plane bound to localhost or the
   VM's private network. The internal worker API still uses run-scoped tokens.

@@ -700,6 +700,11 @@ optional_gates: { approve_tests: false, approve_plan: true, mutation_testing: fa
   level; tests and pre-PR approvals follow the level as before.
 - 2026-12-01: follow-up prompts carry earlier jobs (request, PR text, review findings); Implement may edit
   `README.md` and `docs/**`; the Plan prompt lists the paths Tests and Implement may change.
+- 2026-12-02 (UI licence): the UI pins the last MIT releases of the Prime packages: `primeng` 21.1.10,
+  `@primeuix/themes` 2.0.3 and `primeicons` 7.0.0. From `primeng` 22, `@primeuix/*` 3 / 1.x and `primeicons` 8 they
+  ship under the PrimeUI licence (free only below size limits, otherwise commercial). `primeng` 21 declares Angular 21
+  peers; `web/package.json` overrides them to the app's Angular 22. Build, unit and Playwright tests pass on this pair.
+  Do not upgrade these packages past those versions without a licence review.
 - 2026-12-01 (UI): the web UI has a top bar (Overview, Runs, Approvals, Repositories, New run) and opens on an
   Overview page (what needs you, active runs with a pipeline strip, recently finished, repositories). The run page
   shows a nine-stage stepper, an approval banner and a filterable live log; the approval page keeps the decision form
